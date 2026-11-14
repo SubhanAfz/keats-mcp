@@ -41,3 +41,31 @@ test('extracts audio and saves an OpenAI transcript, and reports API errors', as
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('transcribes segments concurrently, limits requests, and preserves their order', async () => {
+  const { transcribeSegments } = await import('../src/transcribe.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'keats-segments-test-'));
+  const originalFetch = globalThis.fetch;
+  try {
+    const files = Array.from({ length: 5 }, (_, i) => `audio-${i}.mp3`);
+    await Promise.all(files.map(file => fs.writeFile(path.join(dir, file), file)));
+    const pending = [];
+    globalThis.fetch = async (_url, options) => new Promise(resolve => pending.push({ name: options.body.get('file').name, resolve }));
+    const result = transcribeSegments(dir, files, 'test-key');
+    const waitFor = async count => { while (pending.length < count) await new Promise(resolve => setImmediate(resolve)); };
+    await waitFor(3);
+    assert.equal(pending.length, 3);
+    const finish = (index, text) => pending.find(item => item.name === files[index]).resolve(Response.json({ text }));
+    finish(2, 'third');
+    await waitFor(4);
+    finish(1, 'second');
+    await waitFor(5);
+    finish(4, 'fifth');
+    finish(3, 'fourth');
+    finish(0, 'first');
+    assert.deepEqual(await result, ['first', 'second', 'third', 'fourth', 'fifth']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
