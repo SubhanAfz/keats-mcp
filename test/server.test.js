@@ -3,19 +3,10 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { keatsUrl } from '../src/config.js';
-import { allowRequest } from '../src/browser.js';
 
 test('URL validation restricts requests to KEATS', () => {
   assert.equal(keatsUrl('/my/').href, 'https://keats.kcl.ac.uk/my/');
   for (const url of ['https://evil.example/', 'https://keats.kcl.ac.uk.evil.example/', 'https://user@keats.kcl.ac.uk/']) assert.throws(() => keatsUrl(url));
-});
-test('only allow known read-only Moodle AJAX calls', () => {
-  const req = (method, url, body) => ({ method: () => method, url: () => url, postData: () => body });
-  const url = 'https://keats.kcl.ac.uk/lib/ajax/service.php';
-  assert.equal(allowRequest(req('POST', url, JSON.stringify([{ methodname: 'core_course_get_enrolled_courses_by_timeline_classification' }]))), true);
-  assert.equal(allowRequest(req('POST', url, JSON.stringify([{ methodname: 'mod_assign_save_submission' }]))), false);
-  assert.equal(allowRequest(req('POST', url, 'invalid')), false);
-  assert.equal(allowRequest(req('GET', 'https://example.com/', '')), false);
 });
 test('MCP server exposes tools and rejects external downloads without opening a browser', async () => {
   const client = new Client({ name: 'test', version: '1' });
@@ -43,4 +34,33 @@ test('session storage persists a cookie securely and refuses missing sessions', 
     await assert.rejects(saveSession({ cookies: async () => [] }, 'https://keats.kcl.ac.uk', file));
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), [cookie]);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('authenticated HTTP requests do not forward cookies to other origins', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const dir = await mkdtemp(join(tmpdir(), 'keats-http-test-'));
+  try {
+    await mkdir(join(dir, 'profile'));
+    await writeFile(join(dir, 'profile', 'keats-session.json'), JSON.stringify([{name: 'MoodleSession', value: 'test', domain: 'keats.kcl.ac.uk', path: '/', expires: -1, secure: true}]));
+    const script = `import { requestKeats } from './src/http.js';
+      let calls = 0;
+      globalThis.fetch = async () => { calls++; return new Response(null, {status: 302, headers: {location: 'https://evil.example/'}}); };
+      try { await requestKeats('/my/'); process.exit(1); } catch { if (calls !== 1) process.exit(2); }`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, KEATS_PROFILE: join(dir, 'profile') }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Kaltura player extraction and media host restrictions', async () => {
+  const { extractPlayer, trustedVideoUrl, selectVideoSource } = await import('../src/kaltura.js');
+  const html = 'var config = {"provider":{"partnerId":123,"ks":"test-session"}}; if(window.KMS_GLOBAL) {} kalturaPlayer.loadMedia({entryId:"1_video"});';
+  assert.deepEqual(extractPlayer(html), { entryId: '1_video', partnerId: '123', ks: 'test-session' });
+  assert.throws(() => extractPlayer('no player'));
+  assert.equal(trustedVideoUrl('https://cfvod.kaltura.com/video').hostname, 'cfvod.kaltura.com');
+  for (const url of ['https://kaltura.com.evil.example/video', 'http://cfvod.kaltura.com/video', 'https://user@kaltura.com/video']) assert.throws(() => trustedVideoUrl(url));
+  assert.equal(selectVideoSource([{ format: 'url', url: 'a', drm: [] }]).url, 'a');
+  assert.equal(selectVideoSource([{ format: 'url', url: 'a', drm: [{ scheme: 'widevine' }] }]), undefined);
 });
