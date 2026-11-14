@@ -37,9 +37,13 @@ The login command opens a separate browser window, where you sign in yourself; i
 - `course`: course page and links, using its numeric ID.
 - `deadlines`: upcoming KEATS calendar events, including deadlines that appear in the calendar.
 - `read_page`: read another KEATS page, such as an assignment or activity.
-- `download_file`: download a KEATS-hosted file, direct video, or supported Kaltura course recording, up to 1 GiB, to the local download folder. The result contains the local path.
+- `download_file`: download a KEATS-hosted file, direct video, or supported Kaltura course recording, up to 1 GiB, to the local download folder. Videos are automatically transcribed when configured; the result contains the video and transcript paths, or a transcription error alongside the saved video.
 
 Pages and their links reflect the signed-in account's permissions. Kaltura downloads use your KEATS access and a supported unencrypted MP4 playback stream. Recordings with other launch formats, access restrictions, or DRM may not be downloadable. Other external video services are not supported. Some Moodle interfaces load content dynamically or use formats this initial implementation cannot read. The calendar may not include every deadline, so check individual assignments too. The server only requests KEATS URLs and does not submit forms, assignments or other changes. It uses Moodle’s read-only AJAX endpoint to list courses. It may need adjustments for the university's particular KEATS configuration; course pages, calendar access, and a PDF download have been tested with a signed-in account.
+
+## Video transcripts
+
+Install `ffmpeg` and make it available on the server's `PATH`, and set `OPENAI_API_KEY` in the MCP server environment or in a `.env` file at the root of this checkout. Environment variables take precedence over `.env`. Keep that file private. For example, add `"env": { "OPENAI_API_KEY": "your-api-key" }` to the `keats` server configuration. Restart the MCP client after changing it. Each downloaded video is converted to audio and sent to the OpenAI transcription API using `gpt-transcribe`; longer recordings are sent in segments. This sends the recording audio to OpenAI and may incur API charges. The transcript is saved as a private `.transcript.txt` file beside the video. If transcription fails, the download result includes an error and the video remains saved. Non-video downloads do not invoke transcription.
 
 ## Temporary HTTPS download links
 

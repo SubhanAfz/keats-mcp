@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { requestKeats, readPage, persistSession } from './http.js';
 import { resolveKaltura } from './kaltura.js';
 import { downloads, keatsUrl } from './config.js';
+import { isVideo, transcribeVideo } from './transcribe.js';
 
 const maxBytes = 1024 * 1024 * 1024;
 export async function downloadFile(value) {
@@ -45,5 +46,10 @@ export async function downloadFile(value) {
     await pipeline(Readable.fromWeb(response.body), limit, createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
   } catch (error) { await fs.rm(destination, { force: true }); throw error; }
   await persistSession();
-  return { path: destination, bytes: size, contentType: type };
+  const file = { path: destination, bytes: size, contentType: type };
+  if (video || isVideo(type, name)) {
+    try { file.transcript = { path: await transcribeVideo(destination) }; }
+    catch (error) { file.transcript = { error: error.message }; }
+  }
+  return file;
 }
