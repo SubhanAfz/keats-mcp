@@ -64,3 +64,25 @@ test('Kaltura player extraction and media host restrictions', async () => {
   assert.equal(selectVideoSource([{ format: 'url', url: 'a', drm: [] }]).url, 'a');
   assert.equal(selectVideoSource([{ format: 'url', url: 'a', drm: [{ scheme: 'widevine' }] }]), undefined);
 });
+
+test('MCP resource reads shared bytes and rejects expired resources', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'keats-resource-test-'));
+  const id = '12345678-1234-4234-8234-123456789abc';
+  const uri = `keats://download/${id}`;
+  await mkdir(join(dir, '.shares'));
+  await writeFile(join(dir, 'lecture.pdf'), 'test pdf');
+  const record = join(dir, '.shares', `${id}.json`);
+  await writeFile(record, JSON.stringify({ name: 'lecture.pdf', contentType: 'application/pdf', expiresAt: Date.now() + 60000 }));
+  const client = new Client({ name: 'test', version: '1' });
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ['src/index.js'], env: { ...process.env, KEATS_DOWNLOAD_DIR: dir } }));
+    const response = await client.readResource({ uri });
+    assert.equal(response.contents[0].mimeType, 'application/pdf');
+    assert.equal(Buffer.from(response.contents[0].blob, 'base64').toString(), 'test pdf');
+    await writeFile(record, JSON.stringify({ name: 'lecture.pdf', expiresAt: Date.now() - 1 }));
+    await assert.rejects(client.readResource({ uri }));
+  } finally { await client.close(); await rm(dir, { recursive: true, force: true }); }
+});
