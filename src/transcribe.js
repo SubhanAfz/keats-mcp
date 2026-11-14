@@ -28,22 +28,40 @@ export async function transcribeVideo(videoPath) {
     }
     const files = (await fs.readdir(dir)).filter(name => /^audio-\d+\.mp3$/.test(name)).sort();
     if (!files.length) throw new Error('The video did not produce any audio to transcribe.');
-    const parts = [];
-    for (const file of files) {
-      const audio = await fs.readFile(path.join(dir, file));
-      const form = new FormData();
-      form.append('model', 'gpt-transcribe');
-      form.append('file', new Blob([audio], { type: 'audio/mpeg' }), file);
-      const response = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
-      if (!response.ok) throw new Error(`OpenAI transcription failed (HTTP ${response.status}).`);
-      const result = await response.json();
-      if (typeof result.text !== 'string') throw new Error('OpenAI returned an invalid transcription response.');
-      parts.push(result.text.trim());
-    }
+    const parts = await transcribeSegments(dir, files, key);
     const transcriptPath = `${videoPath}.transcript.txt`;
     await fs.writeFile(transcriptPath, `${parts.join('\n\n')}\n`, { flag: 'wx', mode: 0o600 });
     return transcriptPath;
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+}
+
+// Limit concurrent requests to avoid sending an entire long recording at once.
+export async function transcribeSegments(dir, files, key) {
+  const parts = new Array(files.length);
+  let next = 0;
+  let failure;
+  async function worker() {
+    while (!failure && next < files.length) {
+      const index = next++;
+      try {
+        const file = files[index];
+        const audio = await fs.readFile(path.join(dir, file));
+        const form = new FormData();
+        form.append('model', 'gpt-transcribe');
+        form.append('file', new Blob([audio], { type: 'audio/mpeg' }), file);
+        const response = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
+        if (!response.ok) throw new Error(`OpenAI transcription failed (HTTP ${response.status}).`);
+        const result = await response.json();
+        if (typeof result.text !== 'string') throw new Error('OpenAI returned an invalid transcription response.');
+        parts[index] = result.text.trim();
+      } catch (error) {
+        failure ||= error;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, files.length) }, () => worker()));
+  if (failure) throw failure;
+  return parts;
 }
