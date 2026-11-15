@@ -57,6 +57,18 @@ The MCP server communicates over stdio, so its client must start it and keep its
 
 Container paths in tool results start with `/data/downloads`; the files are also available in the mounted host download directory. The image includes `ffmpeg`. The `.env` file is not included in the image; Compose passes the configured values at runtime. Recreate the container after changing them.
 
+If you run an OpenAI tunnel client as a systemd user service named `keats-tunnel.service`, configure its stdio MCP command as `docker compose --project-directory /absolute/path/to/keats-mcp run --rm -T --no-deps keats`. The tunnel client restarts its MCP command if it exits. To also restart the tunnel service whenever it exits, install the supplied systemd override:
+
+```sh
+mkdir -p ~/.config/systemd/user/keats-tunnel.service.d
+cp systemd/keats-tunnel-restart.conf ~/.config/systemd/user/keats-tunnel.service.d/restart.conf
+systemctl --user daemon-reload
+systemctl --user enable --now keats-tunnel.service
+systemctl --user restart keats-tunnel.service
+```
+
+This override applies to an existing tunnel service; it does not install or configure the tunnel client. Stop both the tunnel and its container with `systemctl --user stop keats-tunnel.service`. A manual stop does not trigger a restart. Use `systemctl --user disable --now keats-tunnel.service` to also prevent it starting at login.
+
 For the optional download service, run a second container with the same download mount and user IDs, publishing only to the host's loopback interface. Configure the HTTPS reverse proxy as described below:
 
 ```sh
