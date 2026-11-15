@@ -33,32 +33,29 @@ The login command opens a separate browser window, where you sign in yourself; i
 
 ## Docker
 
-Build the image and sign in on the host using the setup above. The container does not include a browser; repeat host sign-in when the session expires. Create the download directory before starting the container:
+Sign in on the host using the setup above. The container does not include a browser; repeat host sign-in when the session expires. Create the download directory and build the image:
 
 ```sh
-docker build -t keats-mcp .
 mkdir -p "$HOME/Downloads/keats-mcp"
+docker compose build
 ```
 
-Configure your MCP client to start the container over stdio. Replace the example paths and numeric user and group IDs with your own (find the IDs with `id -u` and `id -g`). The profile path must match the one used for host sign-in; the example uses the default. Mount both directories read-write so refreshed cookies and downloads persist.
+Compose reads the project `.env` file automatically. Set `OPENAI_API_KEY` there for transcription and `KEATS_PUBLIC_URL` for temporary HTTPS links if needed. To use a different host profile or download directory, set `KEATS_HOST_PROFILE` or `KEATS_HOST_DOWNLOAD_DIR` to its absolute path. Both directories must exist; the profile must be the one used for host sign-in. Set `KEATS_UID` and `KEATS_GID` to your numeric user and group IDs (find them with `id -u` and `id -g`) if they differ from 1000. Keep `.env` private.
+
+The MCP server communicates over stdio, so its client must start it and keep its input open. Configure the client to use Compose, replacing the example path with this checkout's absolute path:
 
 ```json
 {
   "mcpServers": {
     "keats": {
       "command": "docker",
-      "args": [
-        "run", "--rm", "-i", "--user", "1000:1000",
-        "--mount", "type=bind,src=/home/you/.local/share/keats-mcp/browser,dst=/data/profile",
-        "--mount", "type=bind,src=/home/you/Downloads/keats-mcp,dst=/data/downloads",
-        "keats-mcp"
-      ]
+      "args": ["compose", "--project-directory", "/absolute/path/to/keats-mcp", "run", "--rm", "-T", "keats"]
     }
   }
 }
 ```
 
-Container paths in tool results start with `/data/downloads`; the files are also available in the mounted host download directory. To enable transcription, pass `OPENAI_API_KEY` to the container, for example by adding `"-e", "OPENAI_API_KEY"` before the image name and setting the variable in the MCP client's environment. The image includes `ffmpeg`. Pass `KEATS_PUBLIC_URL` in the same way if using temporary HTTPS links. The host `.env` file is not included in the image.
+Container paths in tool results start with `/data/downloads`; the files are also available in the mounted host download directory. The image includes `ffmpeg`. The `.env` file is not included in the image; Compose passes the configured values at runtime. Recreate the container after changing them.
 
 For the optional download service, run a second container with the same download mount and user IDs, publishing only to the host's loopback interface. Configure the HTTPS reverse proxy as described below:
 
