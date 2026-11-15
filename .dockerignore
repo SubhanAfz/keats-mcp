@@ -1,0 +1,7 @@
+node_modules
+.git
+.env
+.keats-profile
+downloads
+coverage
+npm-debug.log*
