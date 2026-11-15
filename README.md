@@ -31,6 +31,44 @@ Add this server to your MCP client, replacing the path with the absolute path to
 
 The login command opens a separate browser window, where you sign in yourself; it saves the session cookies locally after you press Enter in the terminal. The server communicates over stdio. Restart your MCP client after changing its configuration. Set `KEATS_PROFILE` to change the browser profile location and `KEATS_DOWNLOAD_DIR` to change the download folder (default `~/Downloads/keats-mcp`). Set environment variables in your MCP client's server configuration as well as when logging in if needed. The profile contains your authenticated session: keep it private and don't share it. While the MCP server runs, it sends a request to KEATS approximately every 15 minutes and saves updated cookies after a successful signed-in visit. This may extend an idle session if King’s permits it; the server cannot bypass expiry, revocation or MFA. Sign in again if the session expires. Refreshing stops while the MCP server is not running.
 
+## Docker
+
+Build the image and sign in on the host using the setup above. The container does not include a browser; repeat host sign-in when the session expires. Create the download directory before starting the container:
+
+```sh
+docker build -t keats-mcp .
+mkdir -p "$HOME/Downloads/keats-mcp"
+```
+
+Configure your MCP client to start the container over stdio. Replace the example paths and numeric user and group IDs with your own (find the IDs with `id -u` and `id -g`). The profile path must match the one used for host sign-in; the example uses the default. Mount both directories read-write so refreshed cookies and downloads persist.
+
+```json
+{
+  "mcpServers": {
+    "keats": {
+      "command": "docker",
+      "args": [
+        "run", "--rm", "-i", "--user", "1000:1000",
+        "--mount", "type=bind,src=/home/you/.local/share/keats-mcp/browser,dst=/data/profile",
+        "--mount", "type=bind,src=/home/you/Downloads/keats-mcp,dst=/data/downloads",
+        "keats-mcp"
+      ]
+    }
+  }
+}
+```
+
+Container paths in tool results start with `/data/downloads`; the files are also available in the mounted host download directory. To enable transcription, pass `OPENAI_API_KEY` to the container, for example by adding `"-e", "OPENAI_API_KEY"` before the image name and setting the variable in the MCP client's environment. The image includes `ffmpeg`. Pass `KEATS_PUBLIC_URL` in the same way if using temporary HTTPS links. The host `.env` file is not included in the image.
+
+For the optional download service, run a second container with the same download mount and user IDs, publishing only to the host's loopback interface. Configure the HTTPS reverse proxy as described below:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$HOME/Downloads/keats-mcp,dst=/data/downloads" \
+  -e KEATS_SHARE_HOST=0.0.0.0 -p 127.0.0.1:8787:8787 \
+  keats-mcp node src/share-server.js
+```
+
 ## Tools
 
 - `list_courses`: course overview and links.
