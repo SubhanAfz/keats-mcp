@@ -2,6 +2,7 @@ FROM node:22-bookworm-slim
 
 ENV NODE_ENV=production \
     KEATS_PROFILE=/data/profile \
+    KEATS_AUTO_LOGIN=0 \
     KEATS_DOWNLOAD_DIR=/data/downloads
 
 RUN apt-get update \

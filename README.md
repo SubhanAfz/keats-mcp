@@ -2,7 +2,7 @@
 
 # KEATS MCP
 
-A local MCP server for reading King's College London's KEATS Moodle courses and deadlines, and downloading files hosted by KEATS. It uses HTTP requests and a saved KEATS session; a browser is only needed for interactive sign-in.
+A local MCP server for reading King's College London's KEATS Moodle courses and deadlines, and downloading files hosted by KEATS. It uses HTTP requests and a saved KEATS session. A browser handles sign-in.
 
 ## Setup
 
@@ -14,7 +14,7 @@ npx playwright install chromium
 npm run login
 ```
 
-Sign in in the browser window, complete university sign-in and MFA, and wait for your KEATS dashboard. Return to the terminal and press Enter to save the session and close the browser. The login browser uses its own profile and saves its session for the server. Run the login command again when the session expires. Restart the MCP server after signing in so it loads the new session. If using a system Chromium, set `KEATS_CHROMIUM_PATH` to its executable for both commands instead of installing Playwright's browser.
+Sign in in the browser window, complete university sign-in and MFA, and wait for your KEATS dashboard. Return to the terminal and press Enter to save the session and close the browser. The login browser uses its own profile and saves its session for the server. Restart the MCP server after manual sign-in so it loads the new session. If using a system Chromium, set `KEATS_CHROMIUM_PATH` to its executable for both commands instead of installing Playwright's browser.
 
 Add this server to your MCP client, replacing the path with the absolute path to this checkout:
 
@@ -29,11 +29,25 @@ Add this server to your MCP client, replacing the path with the absolute path to
 }
 ```
 
-The login command opens a separate browser window, where you sign in yourself; it saves the session cookies locally after you press Enter in the terminal. The server communicates over stdio. Restart your MCP client after changing its configuration. Set `KEATS_PROFILE` to change the browser profile location and `KEATS_DOWNLOAD_DIR` to change the download folder (default `~/Downloads/keats-mcp`). Set environment variables in your MCP client's server configuration as well as when logging in if needed. The profile contains your authenticated session: keep it private and don't share it. While the MCP server runs, it sends a request to KEATS approximately every 15 minutes and saves updated cookies after a successful signed-in visit. This may extend an idle session if King’s permits it; the server cannot bypass expiry, revocation or MFA. Sign in again if the session expires. Refreshing stops while the MCP server is not running.
+The server communicates over stdio. Restart your MCP client after changing its configuration. Set `KEATS_PROFILE` to change the browser profile location and `KEATS_DOWNLOAD_DIR` to change the download folder (default `~/Downloads/keats-mcp`). Use the same profile for the login command and the MCP server. Keep the profile private because it contains your authenticated session. The server checks KEATS about every 15 minutes while running and saves updated cookies after a successful signed-in visit.
+
+## Optional auto-login
+
+With Chromium installed, run this in a terminal to save your sign-in details:
+
+```sh
+npm run login -- --save-auto-login
+```
+
+Enter your university email, password, and the **Base32 setup key** from your authenticator enrollment. Microsoft typically shows the key under **Can't scan the QR code?** during setup. The setup key generates your six-digit codes. Leave it blank if your account can sign in with just a password.
+
+The password and setup key are hidden during entry and stored as plaintext in `keats-auto-login.json` in the profile, with owner-only permissions on macOS and Linux. Keep the profile private and out of version control and shared backups.
+
+When the server detects a signed-out session, it opens Chromium in the background, signs in, and retries the KEATS request. If Microsoft requires an authenticator push approval or another interactive check, use `npm run login`. After a failed auto-login attempt, restart the server to try again. Run `npm run login -- --forget-auto-login` to remove the saved credentials.
 
 ## Docker
 
-Sign in on the host using the setup above. The container does not include a browser; repeat host sign-in when the session expires. Create the download directory and build the image:
+Sign in on the host using `npm run login`. The supplied image sets `KEATS_AUTO_LOGIN=0` and relies on host sign-in. When the session expires, sign in on the host and restart the container. Create the download directory and build the image:
 
 ```sh
 mkdir -p "$HOME/Downloads/keats-mcp"
@@ -86,7 +100,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 - `read_page`: read another KEATS page, such as an assignment or activity.
 - `download_file`: download a KEATS-hosted file, direct video, or supported Kaltura course recording, up to 1 GiB, to the local download folder. Videos are automatically transcribed when configured; the result contains the video and transcript paths, or a transcription error alongside the saved video.
 
-Pages and their links reflect the signed-in account's permissions. Kaltura downloads use your KEATS access and a supported unencrypted MP4 playback stream. Recordings with other launch formats, access restrictions, or DRM may not be downloadable. Other external video services are not supported. Some Moodle interfaces load content dynamically or use formats this initial implementation cannot read. The calendar may not include every deadline, so check individual assignments too. The server only requests KEATS URLs and does not submit forms, assignments or other changes. It uses Moodle’s read-only AJAX endpoint to list courses. It may need adjustments for the university's particular KEATS configuration; course pages, calendar access, and a PDF download have been tested with a signed-in account.
+Pages and their links reflect the signed-in account's permissions. Kaltura downloads use your KEATS access and a supported unencrypted MP4 playback stream. Recordings with other launch formats, access restrictions, or DRM may not be downloadable. Other external video services are not supported. Some Moodle interfaces load content dynamically or use formats this initial implementation cannot read. The calendar may not include every deadline, so check individual assignments too. The MCP tools read pages and files, including course listings from Moodle’s read-only AJAX endpoint. A separate browser handles Microsoft sign-in. Course pages, calendar access, and a PDF download have been tested with a signed-in account.
 
 ## Video transcripts
 
