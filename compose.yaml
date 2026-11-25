@@ -4,6 +4,7 @@ services:
     image: keats-mcp
     user: "${KEATS_UID:-1000}:${KEATS_GID:-1000}"
     environment:
+      KEATS_AUTO_LOGIN: "${KEATS_AUTO_LOGIN:-0}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       KEATS_PUBLIC_URL: "${KEATS_PUBLIC_URL:-}"
     volumes:
