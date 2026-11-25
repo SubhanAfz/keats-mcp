@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-state=${STATE_DIRECTORY:?Run as keats-deploy.service}
+state=${KEATS_DEPLOY_STATE:?Run as keats-deploy.service}
 repo=$state/source.git
 image=keats-mcp:latest
 pending=$state/pending
