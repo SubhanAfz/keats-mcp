@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
-import { requestKeats, readPage, persistSession } from './http.js';
+import { requestFile, readPage, persistSession } from './http.js';
 import { resolveKaltura } from './kaltura.js';
 import { downloads, keatsUrl } from './config.js';
 import { isVideo, transcribeVideo } from './transcribe.js';
@@ -12,11 +12,8 @@ const maxBytes = 1024 * 1024 * 1024;
 export async function downloadFile(value) {
   const url = keatsUrl(value);
   const video = url.pathname === '/mod/kalvidres/view.php' ? await resolveKaltura(url.href) : null;
-  const response = video?.response || await requestKeats(url);
-  if (!response || !response.ok) throw new Error(`Download failed (HTTP ${response?.status ?? 'unknown'}). Sign in again if your session has expired.`);
-  const type = response.headers.get('content-type') || '';
-  if (/^(text\/html|application\/xhtml\+xml)/i.test(type)) {
-    await response.body?.cancel();
+  const response = video?.response || await requestFile(url);
+  if (!response) {
     if (url.pathname === '/mod/resource/view.php') {
       const page = await readPage(url.href);
       const files = [...new Set(page.links.map(link => link.url).filter(link => {
@@ -30,6 +27,8 @@ export async function downloadFile(value) {
     }
     throw new Error('This link returned a web page, not a file. It may require sign-in or point to an external video service.');
   }
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}). Sign in again if your session has expired.`);
+  const type = response.headers.get('content-type') || '';
   const length = Number(response.headers.get('content-length'));
   if (length > maxBytes) { await response.body?.cancel(); throw new Error('File exceeds the 1 GiB download limit.'); }
   const disposition = response.headers.get('content-disposition') || '';
