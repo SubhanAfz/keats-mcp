@@ -1,50 +1,134 @@
 import { readFile, access } from 'node:fs/promises';
 import { Cookie, CookieJar } from 'tough-cookie';
 import * as cheerio from 'cheerio';
-import { origin, sessionFile, keatsUrl } from './config.js';
-import { saveSession } from './session.js';
+import { autoLogin } from './auto-login.js';
+import { loadCredentials } from './credentials.js';
+import { autoLoginEnabled, credentialsFile, origin, sessionFile, keatsUrl } from './config.js';
+import { isSignInUrl, saveSession, SignedOutError } from './session.js';
 
 let jarPromise;
+let loginPromise;
+let sessionGeneration = 0;
+let autoLoginFailed = false;
+const pendingSaves = new Set();
 let timer;
 let refreshing = false;
-const loginError = 'You are not signed in to KEATS, or your session has expired. Run npm run login.';
+
+async function createJar(cookies) {
+  const jar = new CookieJar();
+  if (!Array.isArray(cookies)) throw new SignedOutError();
+  for (const c of cookies) {
+    if (!c.name || !c.domain || !(c.domain === 'keats.kcl.ac.uk' || c.domain === '.keats.kcl.ac.uk' || c.domain === '.kcl.ac.uk')) continue;
+    const cookie = new Cookie({ key: c.name, value: c.value, domain: c.domain.replace(/^\./, ''), path: c.path || '/', secure: !!c.secure, httpOnly: !!c.httpOnly, hostOnly: !c.domain.startsWith('.'), expires: c.expires > 0 ? new Date(c.expires * 1000) : 'Infinity' });
+    await jar.setCookie(cookie, origin, { ignoreError: true });
+  }
+  if (!(await jar.getCookies(origin)).some(cookie => /^MoodleSession/i.test(cookie.key))) throw new SignedOutError();
+  return jar;
+}
 
 async function sessionJar() {
   if (!jarPromise) jarPromise = (async () => {
-    const jar = new CookieJar();
-    let cookies;
-    try { cookies = JSON.parse(await readFile(sessionFile, 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT') throw new Error(loginError); throw error; }
-    if (!Array.isArray(cookies) || !cookies.some(c => /^MoodleSession/i.test(c.name))) throw new Error(loginError);
-    for (const c of cookies) {
-      if (!c.name || !c.domain || !(c.domain === 'keats.kcl.ac.uk' || c.domain === '.keats.kcl.ac.uk' || c.domain === '.kcl.ac.uk')) continue;
-      const cookie = new Cookie({ key: c.name, value: c.value, domain: c.domain.replace(/^\./, ''), path: c.path || '/', secure: !!c.secure, httpOnly: !!c.httpOnly, hostOnly: !c.domain.startsWith('.'), expires: c.expires > 0 ? new Date(c.expires * 1000) : 'Infinity' });
-      await jar.setCookie(cookie, origin, { ignoreError: true });
-    }
-    return jar;
+    try { return await createJar(JSON.parse(await readFile(sessionFile, 'utf8'))); }
+    catch (error) { if (error.code === 'ENOENT') throw new SignedOutError(); throw error; }
   })().catch(error => { jarPromise = undefined; throw error; });
   return jarPromise;
 }
 
-export async function persistSession() {
+async function saveJar() {
   const cookies = (await (await sessionJar()).getCookies(origin)).map(c => ({ name: c.key, value: c.value, domain: c.hostOnly ? c.domain : `.${c.domain}`, path: c.path, expires: c.expires === 'Infinity' ? -1 : c.expires.getTime() / 1000, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite === 'strict' ? 'Strict' : c.sameSite === 'none' ? 'None' : 'Lax' }));
   await saveSession({ cookies: async () => cookies }, origin, sessionFile);
 }
 
+export async function persistSession() {
+  if (loginPromise) return;
+  const save = saveJar();
+  pendingSaves.add(save);
+  try { await save; } finally { pendingSaves.delete(save); }
+}
+
+async function recoverSession(signedOut) {
+  const credentials = await loadCredentials();
+  if (!credentials) throw signedOut;
+  const failure = 'Automatic KEATS sign-in failed. Check your saved credentials and authenticator setup, then restart the MCP server, or run npm run login for manual sign-in.';
+  if (autoLoginFailed) throw new SignedOutError(failure);
+
+  try {
+    await Promise.allSettled(pendingSaves);
+    const jar = await createJar(await autoLogin(credentials));
+    jarPromise = Promise.resolve(jar);
+    sessionGeneration++;
+  } catch {
+    autoLoginFailed = true;
+    throw new SignedOutError(failure);
+  }
+}
+
+async function withSession(operation) {
+  if (loginPromise) await loginPromise;
+  const generation = sessionGeneration;
+  try { return await operation(await sessionJar()); }
+  catch (error) {
+    if (!(error instanceof SignedOutError)) throw error;
+    if (!autoLoginEnabled) throw new SignedOutError('Your KEATS session has expired. Run npm run login on the host, then restart the MCP server.');
+    if (!loginPromise && generation === sessionGeneration) {
+      loginPromise = recoverSession(error).finally(() => { loginPromise = undefined; });
+    }
+    if (loginPromise) await loginPromise;
+    return operation(await sessionJar());
+  }
+}
+
 export async function requestKeats(value, options = {}) {
-  let url = keatsUrl(value);
-  const jar = await sessionJar();
+  const url = keatsUrl(value);
+  return withSession(jar => requestWithJar(url, options, jar));
+}
+
+export async function requestFile(value) {
+  const target = keatsUrl(value);
+  return withSession(async jar => {
+    const response = await requestWithJar(target, {}, jar);
+    if (response.ok && /^(text\/html|application\/xhtml\+xml)/i.test(response.headers.get('content-type') || '')) {
+      if (isSignedOutHtml(cheerio.load(await readHtmlPrefix(response)))) throw new SignedOutError();
+      return null;
+    }
+    return response;
+  });
+}
+
+async function readHtmlPrefix(response) {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const prefix = Buffer.alloc(256 * 1024);
+  let length = 0;
+  try {
+    while (length < prefix.length) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const bytes = value.subarray(0, prefix.length - length);
+      prefix.set(bytes, length);
+      length += bytes.length;
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  return prefix.toString('utf8', 0, length);
+}
+
+async function requestWithJar(url, options, jar) {
   for (let i = 0; i < 8; i++) {
     const cookie = await jar.getCookieString(url.href);
     const response = await fetch(url, { ...options, headers: { ...options.headers, cookie }, redirect: 'manual', signal: AbortSignal.timeout(120000) });
     for (const setCookie of response.headers.getSetCookie()) await jar.setCookie(setCookie, url.href, { ignoreError: true });
+    if (response.status === 401) {
+      await response.body?.cancel();
+      throw new SignedOutError();
+    }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       await response.body?.cancel();
       if (!location) throw new Error('KEATS returned a redirect without a destination.');
-      if (options.method && options.method !== 'GET') throw new Error(loginError);
-      try { url = keatsUrl(new URL(location, url).href); } catch { throw new Error('KEATS redirected to sign-in or another site. The session may have expired.'); }
-      if (url.pathname.startsWith('/login/')) throw new Error(loginError);
+      const next = new URL(location, url);
+      if (isSignInUrl(next)) throw new SignedOutError();
+      try { url = keatsUrl(next); } catch { throw new Error('KEATS redirected to another site.'); }
+      if (options.method && options.method !== 'GET') throw new SignedOutError();
       continue;
     }
     return response;
@@ -76,15 +160,18 @@ export async function requestKalturaLaunch(value, options = {}) {
   throw new Error('Too many redirects during Kaltura sign-in.');
 }
 
-async function loadPage(value, includeSessionKey = false) {
-  const target = keatsUrl(value);
-  const response = await requestKeats(target);
+function isSignedOutHtml($) {
+  return /log in to (keats|moodle)/i.test($('title').text()) ||
+    $('a[href*="/login/index.php"]').toArray().some(a => /^log\s*in$/i.test($(a).text().trim()));
+}
+
+async function loadPage(target, jar, includeSessionKey = false) {
+  const response = await requestWithJar(target, {}, jar);
   if (!response.ok) throw new Error(`KEATS returned HTTP ${response.status}.`);
   if (!/html/i.test(response.headers.get('content-type') || '')) throw new Error('This link is a file; use download_file instead.');
   const html = await response.text();
   const $ = cheerio.load(html);
-  const signedOut = $('a[href*="/login/index.php"]').toArray().some(a => /^log\s*in$/i.test($(a).text().trim()));
-  if (new URL(response.url).pathname.startsWith('/login/') || signedOut || /log in to (keats|moodle)/i.test($('title').text())) throw new Error(loginError);
+  if (isSignInUrl(response.url) || isSignedOutHtml($)) throw new SignedOutError();
   const main = $('[role="main"], main, #region-main').first();
   const root = main.length ? main : $('body');
   const links = root.find('a[href]').toArray().flatMap(a => {
@@ -100,18 +187,26 @@ async function loadPage(value, includeSessionKey = false) {
   return { title: $('title').text(), url: response.url, text, links, ...(includeSessionKey ? { sesskey: (html.match(/"sesskey"\s*:\s*"([^"]+)"/) || [])[1] } : {}) };
 }
 
-export async function readPage(value) { return loadPage(value); }
+export async function readPage(value) {
+  const target = keatsUrl(value);
+  return withSession(jar => loadPage(target, jar));
+}
 
 export async function listCourses() {
-  const page = await loadPage('/my/courses.php', true);
+  return withSession(loadCourses);
+}
+
+async function loadCourses(jar) {
+  const page = await loadPage(keatsUrl('/my/courses.php'), jar, true);
   const { sesskey, ...result } = page;
   if (!sesskey) throw new Error('Could not find the Moodle session key for the course overview.');
   const url = new URL('/lib/ajax/service.php', origin);
   url.searchParams.set('sesskey', sesskey);
   url.searchParams.set('info', 'core_course_get_enrolled_courses_by_timeline_classification');
-  const response = await requestKeats(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify([{ index: 0, methodname: 'core_course_get_enrolled_courses_by_timeline_classification', args: { offset: 0, limit: 0, classification: 'all', sort: 'fullname', customfieldname: '', customfieldvalue: '' } }]) });
+  const response = await requestWithJar(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify([{ index: 0, methodname: 'core_course_get_enrolled_courses_by_timeline_classification', args: { offset: 0, limit: 0, classification: 'all', sort: 'fullname', customfieldname: '', customfieldvalue: '' } }]) }, jar);
   if (!response.ok) throw new Error(`Course overview failed (HTTP ${response.status}).`);
   const data = await response.json();
+  if (['invalidsesskey', 'requireloginerror', 'servicerequireslogin'].includes(data[0]?.exception?.errorcode)) throw new SignedOutError();
   if (data[0]?.error || !Array.isArray(data[0]?.data?.courses)) throw new Error('KEATS could not load your course overview. Your session may have expired.');
   result.courses = data[0].data.courses.map(c => ({ id: c.id, name: c.fullname, shortname: c.shortname, url: new URL(`/course/view.php?id=${c.id}`, origin).href }));
   const existing = new Set(result.links.map(link => link.url));
@@ -121,7 +216,12 @@ export async function listCourses() {
 }
 
 export async function startSessionRefresh() {
-  try { await access(sessionFile); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  try { await access(sessionFile); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    if (!autoLoginEnabled) return;
+    try { await access(credentialsFile); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  }
   async function refresh() { if (refreshing) return; refreshing = true; try { await readPage('/my/'); } catch { /* Sign-in may be required. */ } finally { refreshing = false; } }
   if (!timer) { timer = setInterval(() => void refresh(), 15 * 60 * 1000); timer.unref(); }
   void refresh();
