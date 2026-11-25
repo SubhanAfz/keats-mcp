@@ -1,0 +1,9 @@
+[Unit]
+Description=Check GitHub for a tested KEATS MCP revision
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target
