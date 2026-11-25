@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy the tested KEATS MCP revision
+
+[Service]
+Type=oneshot
+StateDirectory=keats-deploy
+StateDirectoryMode=0700
+Environment=KEATS_SHARE_HEALTH_URL=http://127.0.0.1:8787/
+ExecStart=/usr/bin/bash %h/.local/share/keats-deploy/pi-deploy.sh
+TimeoutStartSec=30min
