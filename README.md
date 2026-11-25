@@ -47,14 +47,25 @@ When the server detects a signed-out session, it opens Chromium in the backgroun
 
 ## Docker
 
-Sign in on the host using `npm run login`. The supplied image sets `KEATS_AUTO_LOGIN=0` and relies on host sign-in. When the session expires, sign in on the host and restart the container. Create the download directory and build the image:
+Create the default host directories and build the image:
 
 ```sh
+install -d -m 700 "$HOME/.local/share/keats-mcp/browser"
 mkdir -p "$HOME/Downloads/keats-mcp"
 docker compose build
 ```
 
-Compose reads the project `.env` file automatically. Set `OPENAI_API_KEY` there for transcription and `KEATS_PUBLIC_URL` for temporary HTTPS links if needed. To use a different host profile or download directory, set `KEATS_HOST_PROFILE` or `KEATS_HOST_DOWNLOAD_DIR` to its absolute path. Both directories must exist; the profile must be the one used for host sign-in. Set `KEATS_UID` and `KEATS_GID` to your numeric user and group IDs (find them with `id -u` and `id -g`) if they differ from 1000. Keep `.env` private.
+Compose reads the project `.env` file automatically. Set `OPENAI_API_KEY` there for transcription and `KEATS_PUBLIC_URL` for temporary HTTPS links if needed. To use a different host profile or download directory, set `KEATS_HOST_PROFILE` or `KEATS_HOST_DOWNLOAD_DIR` to its absolute path. Both directories must exist. Set `KEATS_UID` and `KEATS_GID` to your numeric user and group IDs (find them with `id -u` and `id -g`) if they differ from 1000. Keep `.env` private.
+
+For manual sign-in, run `npm run login` on the host with `KEATS_PROFILE` pointing to the profile mounted by Compose. When the session expires, sign in again and restart the container.
+
+If you already deploy to a Pi, first run `git pull --ff-only` from the Compose checkout used by the tunnel. To enable automatic sign-in, set `KEATS_AUTO_LOGIN=1` in the Compose `.env` file and save your credentials in the mounted profile using a terminal:
+
+```sh
+docker compose run --rm --no-deps keats npm run login -- --save-auto-login
+```
+
+The image includes Chromium for automatic sign-in. After changing `.env`, restart the MCP client or tunnel service so Compose creates a new container with the updated settings.
 
 The MCP server communicates over stdio, so its client must start it and keep its input open. Configure the client to use Compose, replacing the example path with this checkout's absolute path:
 
