@@ -1,35 +1,19 @@
-import { spawn } from 'node:child_process';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import * as module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
+import { createVenioClient } from './auto-venio.js';
 
 const authDir = path.resolve(process.env.AUTO_VENIO_WHATSAPP_AUTH ||
   path.join(os.homedir(), '.local', 'share', 'auto-venio', 'whatsapp'));
 const qrFile = path.join(authDir, 'pairing.png');
-const venioEntry = fileURLToPath(new URL('./auto-venio.js', import.meta.url));
 const logger = {
   level: 'silent',
   child() { return this; },
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}
 };
-
-function submitVenioCode(code) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [venioEntry, code], {
-      stdio: ['ignore', 'inherit', 'inherit'],
-      windowsHide: true
-    });
-    child.once('error', reject);
-    child.once('close', (status, signal) => {
-      if (status === 0) resolve();
-      else reject(new Error(`auto-venio exited with ${signal || status}`));
-    });
-  });
-}
 
 async function run(mode, group) {
   if (!module.register) throw new Error('WhatsApp linking requires Node.js 20.6 or newer.');
@@ -50,6 +34,8 @@ async function run(mode, group) {
   const recentMessageIds = new Set();
   let announced = false;
   let activeSince;
+  const venio = mode === 'auto' ? createVenioClient() : null;
+  const stopKeepAlive = venio ? venio.startKeepAlive() : () => {};
   function receive({ messages, type }, since) {
     if ((type !== 'notify' && type !== 'append') || !groupId) return;
     for (const { key, message, messageTimestamp } of messages) {
@@ -63,7 +49,7 @@ async function run(mode, group) {
       if (mode === 'auto') {
         submissions = submissions.then(() => {
           console.log(`Submitting WhatsApp code ${text} to Venio.`);
-          return submitVenioCode(text);
+          return venio.submitCode(text);
         }).catch(error => console.error(`Venio submission failed: ${error.message}`));
       } else {
         console.log(`Venio code candidate: ${text}`);
@@ -71,6 +57,7 @@ async function run(mode, group) {
     }
   }
 
+  try {
   for (;;) {
     const socket = makeSocket({
       auth: state,
@@ -143,6 +130,9 @@ async function run(mode, group) {
       await qrWrites;
       if (mode === 'link') await rm(qrFile, { force: true });
     }
+  }
+  } finally {
+    stopKeepAlive();
   }
 }
 
