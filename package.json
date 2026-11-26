@@ -7,18 +7,25 @@
     "keats-mcp": "./src/index.js"
   },
   "scripts": {
+    "auto-venio": "node src/auto-venio.js",
+    "auto-venio:whatsapp": "node src/whatsapp.js auto",
     "login": "node src/login.js",
     "start": "node src/index.js",
-    "test": "node --test"
+    "test": "node --test",
+    "whatsapp:link": "node src/whatsapp.js link",
+    "whatsapp:link:window": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -STA -File src/whatsapp-pairing-window.ps1",
+    "whatsapp:listen": "node src/whatsapp.js listen"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
+    "baileys": "7.0.0-rc14",
     "cheerio": "^1.0.0",
     "dotenv": "^18.0.10",
     "playwright": "^1.58.2",
+    "qrcode": "1.5.4",
     "tough-cookie": "^5.1.2",
     "zod": "^4.3.6"
   }
