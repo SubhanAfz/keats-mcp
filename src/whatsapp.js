@@ -62,7 +62,7 @@ async function run(mode, group) {
       if (recentMessageIds.size > 512) recentMessageIds.delete(recentMessageIds.values().next().value);
       if (mode === 'auto') {
         submissions = submissions.then(() => {
-          console.log('Submitting a WhatsApp code to Venio.');
+          console.log(`Submitting WhatsApp code ${text} to Venio.`);
           return submitVenioCode(text);
         }).catch(error => console.error(`Venio submission failed: ${error.message}`));
       } else {

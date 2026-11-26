@@ -22,24 +22,37 @@ async function signIn(page) {
   if (!response?.ok()) throw new VenioError('Venio could not be opened.');
   if (isSignedInUrl(new URL(page.url()))) return;
 
-  await page.goto(`${origin}/signin`, { waitUntil: 'domcontentloaded' });
-  const url = new URL(page.url());
-  if (isSignedInUrl(url)) return;
-  if (url.origin !== microsoftOrigin) throw new VenioError('Venio could not start King’s sign-in.');
-
   const credentials = autoLoginEnabled ? await loadCredentials().catch(error => {
     throw new VenioError(error.message);
   }) : undefined;
-  if (credentials) {
-    try {
-      await completeMicrosoftSignIn(page, credentials, isSignedInUrl);
-      return;
-    } catch {
-      if (isSignedInUrl(new URL(page.url()))) return;
+
+  const maxAttempts = credentials && headless ? 2 : 1;
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1) {
+      await page.context().clearCookies();
+    }
+    await page.goto(`${origin}/signin`, { waitUntil: 'domcontentloaded' });
+    const url = new URL(page.url());
+    if (isSignedInUrl(url)) return;
+    if (url.origin !== microsoftOrigin) throw new VenioError('Venio could not start King’s sign-in.');
+
+    if (credentials) {
+      try {
+        await completeMicrosoftSignIn(page, credentials, isSignedInUrl, { keepSignedIn: true });
+        return;
+      } catch (error) {
+        if (isSignedInUrl(new URL(page.url()))) return;
+        const stuck = new URL(page.url());
+        lastError = `${stuck.origin}${stuck.pathname}: ${error.message}`;
+        console.error(`Venio auto sign-in attempt ${attempt}/${maxAttempts} failed (${lastError})`);
+      }
     }
   }
 
-  if (headless) throw new VenioError('Venio sign-in could not finish automatically in headless mode.');
+  if (headless) {
+    throw new VenioError(`Venio sign-in could not finish automatically in headless mode${lastError ? ` (${lastError})` : ''}.`);
+  }
 
   console.log('Finish King’s sign-in in the browser window.');
   await page.waitForURL(isSignedInUrl, { timeout: 300000, waitUntil: 'domcontentloaded' }).catch(() => {
@@ -112,7 +125,10 @@ async function markAttendance(page, code) {
     throw new VenioError('Venio did not confirm the submission. Check the attendance record before retrying.');
   }
 
-  if (!response.ok) throw new VenioError(`Venio returned HTTP ${response.status}. Check the attendance record before retrying.`);
+  if (!response.ok) {
+    const detail = response.body?.message || response.body?.error || response.body?.status;
+    throw new VenioError(`Venio returned HTTP ${response.status}${detail ? ` (${detail})` : ''}. Check the attendance record before retrying.`);
+  }
   if (response.body && response.body.status !== 'ok') throw new VenioError('Venio rejected the attendance code.');
 
   // Venio can reload the page before Playwright reads the response body.
