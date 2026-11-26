@@ -8,6 +8,8 @@ const origin = 'https://venio.kcl.ac.uk';
 const attendanceEndpoint = `${origin}/api/student/mark-attendance`;
 const activityCard = 'div.border-b.rounded-lg.shadow-sm';
 const recordedMessage = 'Attendance recorded successfully';
+const headless = process.env.AUTO_VENIO_HEADLESS === '1' ||
+  (process.env.AUTO_VENIO_HEADLESS !== '0' && process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
 
 class VenioError extends Error {}
 
@@ -36,6 +38,8 @@ async function signIn(page) {
       if (isSignedInUrl(new URL(page.url()))) return;
     }
   }
+
+  if (headless) throw new VenioError('Venio sign-in could not finish automatically in headless mode.');
 
   console.log('Finish King’s sign-in in the browser window.');
   await page.waitForURL(isSignedInUrl, { timeout: 300000, waitUntil: 'domcontentloaded' }).catch(() => {
@@ -133,7 +137,7 @@ if (args.length === 1 && args[0] === '--help') {
   let context;
   try {
     context = await chromium.launchPersistentContext(profile, {
-      ...browserOptions, headless: false, serviceWorkers: 'block'
+      ...browserOptions, headless, serviceWorkers: 'block'
     }).catch(() => {
       throw new VenioError('Could not open the KEATS browser profile. Check Chromium is installed and close any open KEATS login window.');
     });
