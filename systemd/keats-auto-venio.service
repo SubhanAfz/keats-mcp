@@ -1,0 +1,17 @@
+[Unit]
+Description=Auto Venio WhatsApp watcher
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+Environment=KEATS_HOST_PROFILE=%h/.local/share/keats-mcp/browser
+Environment=AUTO_VENIO_WHATSAPP_AUTH=%h/.local/share/auto-venio/whatsapp
+Environment=AUTO_VENIO_GROUP=
+ExecStartPre=-/usr/bin/docker rm -f keats-auto-venio
+ExecStart=/usr/bin/docker run --rm --init --name keats-auto-venio --hostname keats-auto-venio --shm-size=256m --user %U:%G --mount type=bind,src=${KEATS_HOST_PROFILE},dst=/data/profile --mount type=bind,src=${AUTO_VENIO_WHATSAPP_AUTH},dst=/data/whatsapp --env KEATS_AUTO_LOGIN=1 --env AUTO_VENIO_WHATSAPP_AUTH=/data/whatsapp keats-mcp node src/whatsapp.js auto ${AUTO_VENIO_GROUP}
+ExecStop=-/usr/bin/docker stop --time 5 keats-auto-venio
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

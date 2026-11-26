@@ -8,6 +8,17 @@ pending=$state/pending
 
 restart_services() {
   systemctl --user restart keats-download.service keats-tunnel.service
+  if systemctl --user is-enabled --quiet keats-auto-venio.service 2>/dev/null \
+    || systemctl --user is-active --quiet keats-auto-venio.service 2>/dev/null; then
+    systemctl --user restart keats-auto-venio.service
+  fi
+}
+auto_venio_ready() {
+  if ! systemctl --user is-enabled --quiet keats-auto-venio.service 2>/dev/null; then
+    return 0
+  fi
+  systemctl --user is-active --quiet keats-auto-venio.service \
+    && [[ $(docker inspect --format '{{.Image}}' keats-auto-venio 2>/dev/null) == "$candidate" ]]
 }
 rollback() {
   echo 'Restoring the previous image after an incomplete deployment.' >&2
@@ -57,6 +68,7 @@ for ((attempt = 0; attempt < 30; attempt++)); do
     --filter label=com.docker.compose.service=keats)
   if [[ -n "$tunnel" ]] && systemctl --user is-active --quiet keats-tunnel.service \
     && systemctl --user is-active --quiet keats-download.service \
+    && auto_venio_ready \
     && [[ $(docker inspect --format '{{.Image}}' keats-download 2>/dev/null) == "$candidate" ]] \
     && [[ $(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 \
       "$KEATS_SHARE_HEALTH_URL") == 404 ]]; then
