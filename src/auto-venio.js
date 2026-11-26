@@ -52,7 +52,6 @@ async function withTimeout(ms, fn) {
       controller.abort(error);
       reject(error);
     }, ms);
-    timer.unref?.();
   });
   try {
     return await Promise.race([fn(controller.signal), deadline]);
