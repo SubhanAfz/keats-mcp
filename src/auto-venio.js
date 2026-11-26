@@ -15,6 +15,7 @@ const activityCard = 'div.border-b.rounded-lg.shadow-sm';
 const recordedMessage = 'Attendance recorded successfully';
 const preStartGraceMs = 15 * 60_000;
 const postEndGraceMs = 0;
+const defaultHttpTimeoutMs = 8_000;
 const headless = process.env.AUTO_VENIO_HEADLESS === '1' ||
   (process.env.AUTO_VENIO_HEADLESS !== '0' && process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
 
@@ -22,6 +23,42 @@ class VenioError extends Error {}
 
 function isSignedInUrl(url) {
   return url.origin === origin && !/^\/(login|signin|callback)\/?$/.test(url.pathname);
+}
+
+function safeOriginPath(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return 'unknown-url';
+  }
+}
+
+export function sanitizeError(error, fallback) {
+  if (error instanceof VenioError) return error.message;
+  if (error?.name === 'TimeoutError' || /timeout/i.test(error?.name || '') || /timeout/i.test(error?.message || '')) {
+    return 'timed out';
+  }
+  return fallback;
+}
+
+async function withTimeout(ms, fn) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('Request timed out');
+      error.name = 'TimeoutError';
+      controller.abort(error);
+      reject(error);
+    }, ms);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([fn(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function parseVenioPage(html) {
@@ -44,8 +81,7 @@ export function parseVenioPage(html) {
     authToken,
     user,
     activities,
-    recordedIds: new Set(records.map(record => Number(record.activity_datetime_id))),
-    hideProcessCode: el.attr(':hide-process-code') === 'true'
+    recordedIds: new Set(records.map(record => Number(record.activity_datetime_id)))
   };
 }
 
@@ -107,40 +143,51 @@ async function saveCookies(cookies, file = venioSessionFile) {
   if (process.platform !== 'win32') await chmod(file, 0o600);
 }
 
-async function signIn(page) {
-  const response = await page.goto(origin, { waitUntil: 'domcontentloaded' });
+export async function signIn(page, {
+  isHeadless = headless,
+  getCredentials = () => (autoLoginEnabled ? loadCredentials() : Promise.resolve(undefined)),
+  runMicrosoftSignIn = completeMicrosoftSignIn
+} = {}) {
+  const response = await page.goto(origin, { waitUntil: 'domcontentloaded' }).catch(error => {
+    throw new VenioError(`Venio could not be opened (${sanitizeError(error, 'navigation failed')}).`);
+  });
   if (!response?.ok()) throw new VenioError('Venio could not be opened.');
   if (isSignedInUrl(new URL(page.url()))) return;
 
-  const credentials = autoLoginEnabled ? await loadCredentials().catch(error => {
+  const credentials = await getCredentials().catch(error => {
     throw new VenioError(error.message);
-  }) : undefined;
+  });
 
-  const maxAttempts = credentials && headless ? 2 : 1;
+  const maxAttempts = credentials && isHeadless ? 2 : 1;
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (attempt > 1) {
-      await page.context().clearCookies();
-    }
-    await page.goto(`${origin}/signin`, { waitUntil: 'domcontentloaded' });
-    const url = new URL(page.url());
-    if (isSignedInUrl(url)) return;
-    if (url.origin !== microsoftOrigin) throw new VenioError('Venio could not start King’s sign-in.');
-
-    if (credentials) {
-      try {
-        await completeMicrosoftSignIn(page, credentials, isSignedInUrl, { keepSignedIn: true });
-        return;
-      } catch (error) {
-        if (isSignedInUrl(new URL(page.url()))) return;
-        const stuck = new URL(page.url());
-        lastError = `${stuck.origin}${stuck.pathname}: ${error.message}`;
-        console.error(`Venio auto sign-in attempt ${attempt}/${maxAttempts} failed (${lastError})`);
+    let step = 'sign-in navigation';
+    try {
+      if (attempt > 1) {
+        await page.context().clearCookies();
       }
+      await page.goto(`${origin}/signin`, { waitUntil: 'domcontentloaded' });
+      const url = new URL(page.url());
+      if (isSignedInUrl(url)) return;
+      if (url.origin !== microsoftOrigin) throw new VenioError('Venio could not start King’s sign-in.');
+
+      if (credentials) {
+        step = 'Microsoft sign-in';
+        await runMicrosoftSignIn(page, credentials, isSignedInUrl, { keepSignedIn: true });
+        return;
+      }
+      break;
+    } catch (error) {
+      try {
+        if (isSignedInUrl(new URL(page.url()))) return;
+      } catch {}
+      const reason = sanitizeError(error, `${step} failed`);
+      lastError = `${safeOriginPath(page.url())}: ${reason}`;
+      console.error(`Venio auto sign-in attempt ${attempt}/${maxAttempts} failed (${lastError})`);
     }
   }
 
-  if (headless) {
+  if (isHeadless) {
     throw new VenioError(`Venio sign-in could not finish automatically in headless mode${lastError ? ` (${lastError})` : ''}.`);
   }
 
@@ -161,26 +208,43 @@ async function browserSignInAndReadState() {
     await restrictSignInRequests(context, origin);
     const page = context.pages()[0] || await context.newPage();
     await signIn(page);
-    const raw = await context.request.get(`${origin}/`, { maxRedirects: 0 });
-    const html = raw.status() === 200 ? await raw.text() : '';
-    const cookies = new Map((await context.cookies(origin)).map(cookie => [cookie.name, cookie.value]));
-    return { cookies, state: parseVenioPage(html) };
+    try {
+      const raw = await context.request.get(`${origin}/`, { maxRedirects: 0, timeout: defaultHttpTimeoutMs });
+      const html = raw.status() === 200 ? await raw.text() : '';
+      const cookies = new Map((await context.cookies(origin)).map(cookie => [cookie.name, cookie.value]));
+      return { cookies, state: parseVenioPage(html) };
+    } catch (error) {
+      throw new VenioError(`Venio browser session read ${sanitizeError(error, 'failed')}.`);
+    }
+  } catch (error) {
+    throw error instanceof VenioError ? error : new VenioError(`Venio browser sign-in ${sanitizeError(error, 'failed')}.`);
   } finally {
-    await context?.close();
+    await context?.close().catch(() => {});
   }
+}
+
+function isAuthRedirect(result) {
+  return result.status >= 300 && result.status < 400;
+}
+
+function isAuthFailure(result) {
+  return isAuthRedirect(result) || (result.status === 401 && result.body?.message === 'Unauthenticated.');
 }
 
 export function createVenioClient({
   fetchImpl = globalThis.fetch,
   browserRefresh = browserSignInAndReadState,
   sessionFile = venioSessionFile,
+  httpTimeoutMs = defaultHttpTimeoutMs,
   now = () => Date.now()
 } = {}) {
   let cookies = new Map();
   let cookiesLoaded = false;
   let state = null;
   let lastRefreshedAt = 0;
+  let lastPrimeSource = 'http';
   let inFlightPrime = null;
+  let inFlightForceBrowser = false;
 
   async function refreshHttp() {
     if (!cookiesLoaded) {
@@ -188,13 +252,18 @@ export function createVenioClient({
       cookiesLoaded = true;
     }
     if (!cookies.size) return null;
-    const response = await fetchImpl(`${origin}/`, {
-      headers: { cookie: formatCookieHeader(cookies), accept: 'text/html' },
-      redirect: 'manual'
+    const { response, text } = await withTimeout(httpTimeoutMs, async signal => {
+      const response = await fetchImpl(`${origin}/`, {
+        headers: { cookie: formatCookieHeader(cookies), accept: 'text/html' },
+        redirect: 'manual',
+        signal
+      });
+      const text = response.status === 200 ? await response.text() : '';
+      return { response, text };
     });
     mergeSetCookies(cookies, response);
     if (response.status !== 200) return null;
-    const parsed = parseVenioPage(await response.text());
+    const parsed = parseVenioPage(text);
     if (!parsed) return null;
     state = parsed;
     lastRefreshedAt = now();
@@ -202,12 +271,16 @@ export function createVenioClient({
     return state;
   }
 
-  async function prime({ quiet = false } = {}) {
-    if (inFlightPrime) return inFlightPrime;
+  async function prime({ quiet = false, forceBrowser = false } = {}) {
+    while (inFlightPrime) {
+      if (!forceBrowser || inFlightForceBrowser) return inFlightPrime;
+      await inFlightPrime.catch(() => {});
+    }
     const started = now();
+    inFlightForceBrowser = forceBrowser;
     inFlightPrime = (async () => {
-      let source = 'http';
-      let next = await refreshHttp().catch(() => null);
+      let source = forceBrowser ? 'browser' : 'http';
+      let next = forceBrowser ? null : await refreshHttp().catch(() => null);
       if (!next) {
         source = 'browser';
         const result = await browserRefresh();
@@ -219,6 +292,7 @@ export function createVenioClient({
         state = next;
         lastRefreshedAt = now();
       }
+      lastPrimeSource = source;
       if (!quiet || source === 'browser') {
         console.log(`Venio primed via ${source} (${state.activities.length} activities) in ${now() - started}ms.`);
       }
@@ -228,28 +302,36 @@ export function createVenioClient({
       return await inFlightPrime;
     } finally {
       inFlightPrime = null;
+      inFlightForceBrowser = false;
     }
   }
 
   async function postCode(activityId, code) {
-    const response = await fetchImpl(attendanceEndpoint, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${state.authToken}`,
-        Cookie: formatCookieHeader(cookies)
-      },
-      body: JSON.stringify({
-        activity_datetime_id: activityId,
-        code,
-        user: state.user
-      })
-    });
-    mergeSetCookies(cookies, response);
-    const body = await response.json().catch(() => null);
-    return { ok: response.ok, status: response.status, body };
+    try {
+      return await withTimeout(httpTimeoutMs, async signal => {
+        const response = await fetchImpl(attendanceEndpoint, {
+          method: 'POST',
+          redirect: 'manual',
+          signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: `Bearer ${state.authToken}`,
+            Cookie: formatCookieHeader(cookies)
+          },
+          body: JSON.stringify({
+            activity_datetime_id: activityId,
+            code,
+            user: state.user
+          })
+        });
+        mergeSetCookies(cookies, response);
+        const body = await response.json().catch(() => null);
+        return { ok: response.ok, status: response.status, body };
+      });
+    } catch (error) {
+      throw new VenioError(`Venio submission request ${sanitizeError(error, 'failed')}.`);
+    }
   }
 
   async function submitCode(code) {
@@ -272,25 +354,67 @@ export function createVenioClient({
         throw new VenioError('Venio has no class accepting a check-in code right now.');
       }
     }
+    if (unmarked.length > 1) {
+      throw new VenioError('Run auto-venio in a terminal to choose between overlapping classes.');
+    }
 
-    let lastError;
-    for (const activity of unmarked) {
-      let result = await postCode(activity.id, code);
-      if (result.status === 401 && result.body?.message === 'Unauthenticated.') {
-        await prime();
-        result = await postCode(activity.id, code);
+    function ensureActivityEligible(activity) {
+      if (state.recordedIds.has(Number(activity.id))) return 'recorded';
+      const refreshed = selectActivities(state, now());
+      if (!refreshed.unmarked.length) {
+        throw new VenioError('Venio has no class accepting a check-in code right now.');
       }
-      if (result.ok && result.body?.status === 'ok') {
-        state.recordedIds.add(Number(activity.id));
-        lastRefreshedAt = now();
-        const name = activity.activity?.TTD_Name || activity.id;
-        console.log(`Venio recorded your attendance for ${name} in ${now() - started}ms.`);
+      if (refreshed.unmarked.length > 1) {
+        throw new VenioError('Run auto-venio in a terminal to choose between overlapping classes.');
+      }
+      if (Number(refreshed.unmarked[0].id) !== Number(activity.id)) {
+        throw new VenioError('The active Venio class changed during sign-in recovery.');
+      }
+      return 'eligible';
+    }
+
+    const activity = unmarked[0];
+    let result = await postCode(activity.id, code);
+    if (isAuthFailure(result)) {
+      const prevToken = state.authToken;
+      let triedBrowser = false;
+      if (isAuthRedirect(result)) {
+        triedBrowser = true;
+        await prime({ forceBrowser: true });
+      } else {
+        await prime({ quiet: true });
+        triedBrowser = lastPrimeSource === 'browser';
+        if (!triedBrowser && state.authToken === prevToken) {
+          triedBrowser = true;
+          await prime({ forceBrowser: true });
+        }
+      }
+      if (ensureActivityEligible(activity) === 'recorded') {
+        console.log('Venio already recorded attendance for the current class.');
         return;
       }
-      const detail = result.body?.message || result.body?.error || result.body?.status;
-      lastError = `Venio returned HTTP ${result.status}${detail ? ` (${detail})` : ''}`;
+      result = await postCode(activity.id, code);
+      if (!triedBrowser && isAuthFailure(result)) {
+        await prime({ forceBrowser: true });
+        if (ensureActivityEligible(activity) === 'recorded') {
+          console.log('Venio already recorded attendance for the current class.');
+          return;
+        }
+        result = await postCode(activity.id, code);
+      }
     }
-    throw new VenioError(`${lastError || 'Venio rejected the attendance code'}.`);
+
+    if (result.ok && result.body?.status === 'ok') {
+      state.recordedIds.add(Number(activity.id));
+      lastRefreshedAt = now();
+      const name = activity.activity?.TTD_Name || activity.id;
+      console.log(`Venio recorded your attendance for ${name} in ${now() - started}ms.`);
+      return;
+    }
+    if (result.ok && result.body && result.body.status !== 'ok') {
+      throw new VenioError('Venio rejected the attendance code.');
+    }
+    throw new VenioError(`Venio returned HTTP ${result.status}. Check the attendance record before retrying.`);
   }
 
   function startKeepAlive(intervalMs = 5 * 60_000) {
@@ -303,7 +427,7 @@ export function createVenioClient({
         }
         lastActivities = primed.activities.length;
       } catch (error) {
-        console.error(`Venio keep-alive failed: ${error.message}`);
+        console.error(`Venio keep-alive failed: ${sanitizeError(error, 'refresh failed')}`);
       }
     };
     void tick(false);
@@ -380,10 +504,7 @@ async function markAttendance(page, code) {
     throw new VenioError('Venio did not confirm the submission. Check the attendance record before retrying.');
   }
 
-  if (!response.ok) {
-    const detail = response.body?.message || response.body?.error || response.body?.status;
-    throw new VenioError(`Venio returned HTTP ${response.status}${detail ? ` (${detail})` : ''}. Check the attendance record before retrying.`);
-  }
+  if (!response.ok) throw new VenioError(`Venio returned HTTP ${response.status}. Check the attendance record before retrying.`);
   if (response.body && response.body.status !== 'ok') throw new VenioError('Venio rejected the attendance code.');
 
   // Venio can reload the page before Playwright reads the response body.
@@ -424,7 +545,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.error(error instanceof VenioError ? error.message : 'Could not complete the Venio check-in.');
       process.exitCode = 1;
     } finally {
-      await context?.close();
+      await context?.close().catch(() => {});
     }
   }
 }

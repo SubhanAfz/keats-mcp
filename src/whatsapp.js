@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import QRCode from 'qrcode';
-import { createVenioClient } from './auto-venio.js';
+import { createVenioClient, sanitizeError } from './auto-venio.js';
 
 const authDir = path.resolve(process.env.AUTO_VENIO_WHATSAPP_AUTH ||
   path.join(os.homedir(), '.local', 'share', 'auto-venio', 'whatsapp'));
@@ -50,7 +50,7 @@ async function run(mode, group) {
         submissions = submissions.then(() => {
           console.log(`Submitting WhatsApp code ${text} to Venio.`);
           return venio.submitCode(text);
-        }).catch(error => console.error(`Venio submission failed: ${error.message}`));
+        }).catch(error => console.error(`Venio submission failed: ${sanitizeError(error, 'submission failed')}`));
       } else {
         console.log(`Venio code candidate: ${text}`);
       }
