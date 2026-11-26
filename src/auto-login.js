@@ -4,20 +4,23 @@ import { browserOptions, microsoftOrigin, origin, sessionFile } from './config.j
 import { authenticatorCode } from './credentials.js';
 import { isSignedOut, isSignInUrl, saveSession } from './session.js';
 
-const stepTimeout = 15000;
+const stepTimeout = 30000;
 
-export async function completeMicrosoftSignIn(page, { email, password, totpSecret }, isSignedInUrl) {
+export async function completeMicrosoftSignIn(page, { email, password, totpSecret }, isSignedInUrl, { keepSignedIn = false } = {}) {
   page.setDefaultTimeout(stepTimeout);
   const next = page.locator('#idSIButton9');
   const submit = async (field, value, button = next) => {
     await field.fill(value);
     await button.filter({ visible: true }).first().click();
   };
+  const emailPattern = new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
   const steps = new Map([
+    [page.locator('#tilesHolder .table[role="button"]').filter({ hasText: emailPattern }), tile => tile.click()],
     [page.locator('#i0116'), field => submit(field, email)],
     [page.getByText(/^use your password$/i), link => link.click()],
     [page.locator('#i0118'), field => submit(field, password)],
-    [page.locator('#idBtn_Back').and(page.getByRole('button', { name: /^no$/i })), button => button.click()]
+    [page.locator('#idBtn_Back').and(page.getByRole('button', { name: /^no$/i })), button =>
+      (keepSignedIn ? next.filter({ visible: true }).first() : button).click()]
   ]);
 
   if (totpSecret) {
@@ -37,6 +40,7 @@ export async function completeMicrosoftSignIn(page, { email, password, totpSecre
   const returnedToService = page.waitForURL(isSignedInUrl, {
     waitUntil: 'domcontentloaded', timeout: 60000
   });
+  returnedToService.catch(() => {});
   while (steps.size) {
     const controls = [...steps.keys()].reduce((combined, locator) => combined.or(locator)).filter({ visible: true });
     const returned = await Promise.race([
