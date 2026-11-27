@@ -9,7 +9,10 @@ import { autoLoginEnabled, browserOptions, microsoftOrigin, profile } from './co
 import { loadCredentials } from './credentials.js';
 
 const origin = 'https://venio.kcl.ac.uk';
+const venioCookieDomain = /^\.?venio\.kcl\.ac\.uk$/i;
+const signInCookieDomains = /^(?:\.?venio\.kcl\.ac\.uk|(?:.*\.)?microsoftonline\.com)$/i;
 const attendanceEndpoint = `${origin}/api/student/mark-attendance`;
+const attendanceWindowEndpoint = `${origin}/api/activity/get-activity-attendance-window`;
 const venioSessionFile = path.join(profile, 'venio-session.json');
 const activityCard = 'div.border-b.rounded-lg.shadow-sm';
 const recordedMessage = 'Attendance recorded successfully';
@@ -163,7 +166,7 @@ export async function signIn(page, {
     let step = 'sign-in navigation';
     try {
       if (attempt > 1) {
-        await page.context().clearCookies();
+        await page.context().clearCookies({ domain: signInCookieDomains });
       }
       await page.goto(`${origin}/signin`, { waitUntil: 'domcontentloaded' });
       const url = new URL(page.url());
@@ -196,29 +199,63 @@ export async function signIn(page, {
   });
 }
 
-async function browserSignInAndReadState() {
+async function readBrowserState(context) {
+  const response = await context.request.get(`${origin}/`, { maxRedirects: 0, timeout: defaultHttpTimeoutMs });
+  return response.status() === 200 ? parseVenioPage(await response.text()) : null;
+}
+
+function openVenioProfile() {
+  return chromium.launchPersistentContext(profile, {
+    ...browserOptions, headless, serviceWorkers: 'block'
+  }).catch(() => {
+    throw new VenioError('Could not open the KEATS browser profile. Check Chromium is installed and close any open KEATS login window.');
+  });
+}
+
+async function readSignInCookies(context, reauthenticate) {
+  return (await context.cookies()).filter(({ domain }) =>
+    signInCookieDomains.test(domain) && !(reauthenticate && venioCookieDomain.test(domain)));
+}
+
+async function readProfileCookies(reauthenticate) {
+  const context = await openVenioProfile();
+  try {
+    return await readSignInCookies(context, reauthenticate);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+async function browserSignInAndReadState({ reauthenticate, expectedUser, profileCookies }) {
+  let browser;
   let context;
   try {
-    context = await chromium.launchPersistentContext(profile, {
-      ...browserOptions, headless, serviceWorkers: 'block'
-    }).catch(() => {
-      throw new VenioError('Could not open the KEATS browser profile. Check Chromium is installed and close any open KEATS login window.');
-    });
+    if (reauthenticate || expectedUser !== undefined) {
+      const cookies = profileCookies ?? await readProfileCookies(reauthenticate);
+      browser = await chromium.launch({ ...browserOptions, headless });
+      context = await browser.newContext({ serviceWorkers: 'block' });
+      await context.addCookies(cookies);
+    } else {
+      context = await openVenioProfile();
+    }
     await restrictSignInRequests(context, origin);
     const page = context.pages()[0] || await context.newPage();
     await signIn(page);
-    try {
-      const raw = await context.request.get(`${origin}/`, { maxRedirects: 0, timeout: defaultHttpTimeoutMs });
-      const html = raw.status() === 200 ? await raw.text() : '';
-      const cookies = new Map((await context.cookies(origin)).map(cookie => [cookie.name, cookie.value]));
-      return { cookies, state: parseVenioPage(html) };
-    } catch (error) {
-      throw new VenioError(`Venio browser session read ${sanitizeError(error, 'failed')}.`);
+    const state = await readBrowserState(context);
+    if (reauthenticate && !state) throw new VenioError('Venio session could not be verified after signing in again.');
+    if (state && expectedUser !== undefined && state.user !== expectedUser) {
+      throw new VenioError('Venio signed in to a different account.');
     }
+    const verification = reauthenticate ? await probeBrowserSession(context, state) : undefined;
+    if (verification === 'rejected') throw new VenioError('Venio still refused API authentication after signing in again.');
+    const browserCookies = await context.cookies(origin);
+    const cookies = new Map(browserCookies.map(cookie => [cookie.name, cookie.value]));
+    return { cookies, browserCookies, state };
   } catch (error) {
     throw error instanceof VenioError ? error : new VenioError(`Venio browser sign-in ${sanitizeError(error, 'failed')}.`);
   } finally {
     await context?.close().catch(() => {});
+    await browser?.close().catch(() => {});
   }
 }
 
@@ -228,6 +265,42 @@ function isAuthRedirect(result) {
 
 function isAuthFailure(result) {
   return isAuthRedirect(result) || (result.status === 401 && result.body?.message === 'Unauthenticated.');
+}
+
+async function probeBrowserSession(context, state) {
+  const activityId = Number(state.activities[0]?.id ?? state.recordedIds.values().next().value);
+  if (!Number.isInteger(activityId)) return 'no-activity';
+  const response = await context.request.get(`${attendanceWindowEndpoint}/${activityId}`, {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${state.authToken}` },
+    maxRedirects: 0,
+    timeout: defaultHttpTimeoutMs
+  });
+  const status = response.status();
+  if (status === 401 || isAuthRedirect({ status })) return 'rejected';
+  if (!response.ok()) throw new VenioError(`Venio API verification returned HTTP ${status}.`);
+  return 'verified';
+}
+
+export async function verifyBrowserSession(page, refreshSession = browserSignInAndReadState) {
+  const context = page.context();
+  async function loadAttendancePage() {
+    const response = await page.goto(origin, { waitUntil: 'domcontentloaded' });
+    return response?.ok() ? parseVenioPage(await response.text()) : null;
+  }
+  const current = await loadAttendancePage();
+  if (!current) throw new VenioError('Venio’s student attendance page could not be found.');
+  const verification = await probeBrowserSession(context, current);
+  if (verification !== 'rejected') return verification;
+
+  const profileCookies = await readSignInCookies(context, true);
+  const refreshed = await refreshSession({ reauthenticate: true, expectedUser: current.user, profileCookies });
+  await context.clearCookies({ domain: venioCookieDomain });
+  await context.addCookies(refreshed.browserCookies.filter(cookie => venioCookieDomain.test(cookie.domain)));
+  const installed = await loadAttendancePage();
+  if (!installed || installed.user !== current.user) throw new VenioError('Could not open the recovered Venio session.');
+  const installedVerification = await probeBrowserSession(context, installed);
+  if (installedVerification === 'rejected') throw new VenioError('Venio still refused API authentication after signing in again.');
+  return installedVerification;
 }
 
 export function createVenioClient({
@@ -243,54 +316,50 @@ export function createVenioClient({
   let lastRefreshedAt = 0;
   let lastPrimeSource = 'http';
   let inFlightPrime = null;
-  let inFlightForceBrowser = false;
+  let inFlightReauthentication;
 
-  async function refreshHttp() {
-    if (!cookiesLoaded) {
-      cookies = await loadSavedCookies(sessionFile);
-      cookiesLoaded = true;
-    }
-    if (!cookies.size) return null;
+  async function readHttpState(sessionCookies) {
+    if (!sessionCookies.size) return null;
     const { response, text } = await withTimeout(httpTimeoutMs, async signal => {
       const response = await fetchImpl(`${origin}/`, {
-        headers: { cookie: formatCookieHeader(cookies), accept: 'text/html' },
+        headers: { cookie: formatCookieHeader(sessionCookies), accept: 'text/html' },
         redirect: 'manual',
         signal
       });
       const text = response.status === 200 ? await response.text() : '';
       return { response, text };
     });
-    mergeSetCookies(cookies, response);
-    if (response.status !== 200) return null;
-    const parsed = parseVenioPage(text);
-    if (!parsed) return null;
-    state = parsed;
-    lastRefreshedAt = now();
-    await saveCookies(cookies, sessionFile).catch(() => {});
-    return state;
+    mergeSetCookies(sessionCookies, response);
+    return response.status === 200 ? parseVenioPage(text) : null;
   }
 
-  async function prime({ quiet = false, forceBrowser = false } = {}) {
+  async function prime({ quiet = false, reauthenticate } = {}) {
     while (inFlightPrime) {
-      if (!forceBrowser || inFlightForceBrowser) return inFlightPrime;
+      if (!reauthenticate || inFlightReauthentication === reauthenticate || inFlightReauthentication === 'always') {
+        return inFlightPrime;
+      }
       await inFlightPrime.catch(() => {});
     }
     const started = now();
-    inFlightForceBrowser = forceBrowser;
+    const forceSignIn = reauthenticate === 'always';
+    inFlightReauthentication = reauthenticate;
     inFlightPrime = (async () => {
-      let source = forceBrowser ? 'browser' : 'http';
-      let next = forceBrowser ? null : await refreshHttp().catch(() => null);
+      let source = 'http';
+      let nextCookies = cookiesLoaded ? new Map(cookies) : await loadSavedCookies(sessionFile);
+      let next = forceSignIn ? null : await readHttpState(nextCookies).catch(() => null);
       if (!next) {
         source = 'browser';
-        const result = await browserRefresh();
-        cookies = result.cookies;
-        cookiesLoaded = true;
-        await saveCookies(cookies, sessionFile).catch(() => {});
-        next = result.state || await refreshHttp();
-        if (!next) throw new VenioError('Venio session could not be primed.');
-        state = next;
-        lastRefreshedAt = now();
+        const result = await browserRefresh({ reauthenticate: Boolean(reauthenticate), expectedUser: state?.user });
+        nextCookies = result.cookies;
+        next = result.state || await readHttpState(nextCookies);
       }
+      if (!next) throw new VenioError('Venio session could not be primed.');
+      if (state && next.user !== state.user) throw new VenioError('Venio signed in to a different account.');
+      cookies = nextCookies;
+      cookiesLoaded = true;
+      state = next;
+      lastRefreshedAt = now();
+      await saveCookies(cookies, sessionFile).catch(() => {});
       lastPrimeSource = source;
       if (!quiet || source === 'browser') {
         console.log(`Venio primed via ${source} (${state.activities.length} activities) in ${now() - started}ms.`);
@@ -301,11 +370,12 @@ export function createVenioClient({
       return await inFlightPrime;
     } finally {
       inFlightPrime = null;
-      inFlightForceBrowser = false;
+      inFlightReauthentication = undefined;
     }
   }
 
   async function postCode(activityId, code) {
+    const sessionCookies = cookies;
     try {
       return await withTimeout(httpTimeoutMs, async signal => {
         const response = await fetchImpl(attendanceEndpoint, {
@@ -316,7 +386,7 @@ export function createVenioClient({
             'Content-Type': 'application/json',
             Accept: 'application/json',
             Authorization: `Bearer ${state.authToken}`,
-            Cookie: formatCookieHeader(cookies)
+            Cookie: formatCookieHeader(sessionCookies)
           },
           body: JSON.stringify({
             activity_datetime_id: activityId,
@@ -324,7 +394,7 @@ export function createVenioClient({
             user: state.user
           })
         });
-        mergeSetCookies(cookies, response);
+        mergeSetCookies(sessionCookies, response);
         const body = await response.json().catch(() => null);
         return { ok: response.ok, status: response.status, body };
       });
@@ -379,13 +449,13 @@ export function createVenioClient({
       let triedBrowser = false;
       if (isAuthRedirect(result)) {
         triedBrowser = true;
-        await prime({ forceBrowser: true });
+        await prime({ reauthenticate: 'always' });
       } else {
-        await prime({ quiet: true });
+        await prime({ quiet: true, reauthenticate: 'if-needed' });
         triedBrowser = lastPrimeSource === 'browser';
         if (!triedBrowser && state.authToken === prevToken) {
           triedBrowser = true;
-          await prime({ forceBrowser: true });
+          await prime({ reauthenticate: 'always' });
         }
       }
       if (ensureActivityEligible(activity) === 'recorded') {
@@ -394,7 +464,7 @@ export function createVenioClient({
       }
       result = await postCode(activity.id, code);
       if (!triedBrowser && isAuthFailure(result)) {
-        await prime({ forceBrowser: true });
+        await prime({ reauthenticate: 'always' });
         if (ensureActivityEligible(activity) === 'recorded') {
           console.log('Venio already recorded attendance for the current class.');
           return;
@@ -528,17 +598,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } else {
     let context;
     try {
-      context = await chromium.launchPersistentContext(profile, {
-        ...browserOptions, headless, serviceWorkers: 'block'
-      }).catch(() => {
-        throw new VenioError('Could not open the KEATS browser profile. Check Chromium is installed and close any open KEATS login window.');
-      });
+      context = await openVenioProfile();
       await restrictSignInRequests(context, origin);
       const page = context.pages()[0] || await context.newPage();
       await signIn(page);
+      const verification = await verifyBrowserSession(page);
       const cookies = new Map((await context.cookies(origin)).map(cookie => [cookie.name, cookie.value]));
       await saveCookies(cookies).catch(() => {});
-      if (signInOnly) console.log('Venio sign-in verified.');
+      if (signInOnly) console.log(verification === 'verified' ? 'Venio sign-in verified.' :
+        'Signed in to Venio. No activity was available to verify API access.');
       else await markAttendance(page, args[0].trim());
     } catch (error) {
       console.error(error instanceof VenioError ? error.message : 'Could not complete the Venio check-in.');

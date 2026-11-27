@@ -5,6 +5,7 @@ import { authenticatorCode } from './credentials.js';
 import { isSignedOut, isSignInUrl, saveSession } from './session.js';
 
 const stepTimeout = 30000;
+const microsoftDeviceSignInOrigin = 'https://device.login.microsoftonline.com';
 
 export async function completeMicrosoftSignIn(page, { email, password, totpSecret }, isSignedInUrl, { keepSignedIn = false } = {}) {
   page.setDefaultTimeout(stepTimeout);
@@ -19,6 +20,7 @@ export async function completeMicrosoftSignIn(page, { email, password, totpSecre
     [page.locator('#i0116'), field => submit(field, email)],
     [page.getByText(/^use your password$/i), link => link.click()],
     [page.locator('#i0118'), field => submit(field, password)],
+    [page.locator('#skipMfaRegistrationLink'), link => link.click()],
     [page.locator('#idBtn_Back').and(page.getByRole('button', { name: /^no$/i })), button =>
       (keepSignedIn ? next.filter({ visible: true }).first() : button).click()]
   ]);
@@ -64,7 +66,7 @@ export function restrictSignInRequests(context, serviceOrigin) {
   return context.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === serviceOrigin || url.origin === microsoftOrigin) return route.continue();
+    if ([serviceOrigin, microsoftOrigin, microsoftDeviceSignInOrigin].includes(url.origin)) return route.continue();
     // Microsoft serves static sign-in assets from other origins.
     if (!request.isNavigationRequest() && ['GET', 'HEAD'].includes(request.method())) return route.continue();
     return route.abort();
