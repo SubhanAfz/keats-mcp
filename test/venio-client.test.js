@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createVenioClient, parseVenioPage, sanitizeError, selectActivities, signIn } from '../src/auto-venio.js';
+import { createVenioClient, parseVenioPage, sanitizeError, selectActivities, signIn, verifyBrowserSession } from '../src/auto-venio.js';
 
 function venioHtml({ token = 'tok-1', user = 79986, activities = [], records = [] } = {}) {
   const esc = value => JSON.stringify(value).replaceAll('"', '&quot;');
@@ -72,18 +72,19 @@ test('createVenioClient recovers via HTTP when token refreshes and via Chromium 
     await httpClient.submitCode('999999');
     assert.equal(httpPostCalls, 2);
 
-    // 2. Forced Chromium fallback when GET / returns the same stale token
+    // 2. Reopen Venio with a new login when GET / returns the same rejected token
     let staleBrowserCalls = 0;
     let stalePostCalls = 0;
     const staleAuthHeaders = [];
     const staleClient = createVenioClient({
       sessionFile: join(dir, 'stale-session.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
-      browserRefresh: async () => {
+      browserRefresh: async ({ reauthenticate } = {}) => {
         staleBrowserCalls++;
+        const suffix = reauthenticate ? 2 : 1;
         return {
-          cookies: new Map([['venio_attendance_management_session', `sess-${staleBrowserCalls}`]]),
-          state: parseVenioPage(venioHtml({ token: `tok-browser-${staleBrowserCalls}`, activities: [sampleActivity] }))
+          cookies: new Map([['venio_attendance_management_session', `sess-${suffix}`]]),
+          state: parseVenioPage(venioHtml({ token: `tok-browser-${suffix}`, activities: [sampleActivity] }))
         };
       },
       fetchImpl: async (url, init = {}) => {
@@ -93,13 +94,16 @@ test('createVenioClient recovers via HTTP when token refreshes and via Chromium 
         stalePostCalls++;
         staleAuthHeaders.push(init.headers.Authorization);
         assert.deepEqual(JSON.parse(init.body), { activity_datetime_id: 167460, code: '654321', user: 79986 });
-        if (stalePostCalls === 1) return Response.json({ message: 'Unauthenticated.' }, { status: 401 });
+        if (init.headers.Authorization !== 'Bearer tok-browser-2') {
+          return Response.json({ message: 'Unauthenticated.' }, { status: 401 });
+        }
         return Response.json({ status: 'ok' }, { status: 200 });
       }
     });
     await staleClient.prime({ quiet: true });
     await staleClient.submitCode('654321');
     assert.equal(staleBrowserCalls, 2);
+    assert.equal(stalePostCalls, 2);
     assert.deepEqual(staleAuthHeaders, ['Bearer tok-browser-1', 'Bearer tok-browser-2']);
 
     // 3. Forced Chromium fallback when HTTP returns a DIFFERENT token that is still rejected with 401 Unauthenticated
@@ -321,4 +325,90 @@ test('signIn retries navigation failures with cleared cookies and never logs raw
   } finally {
     console.error = origError;
   }
+});
+
+test('Venio recovery rejects a different account without using or saving its session', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'venio-account-test-'));
+  const sessionFile = join(dir, 'session.json');
+  let recoverViaBrowser = false;
+  const submittedUsers = [];
+  const client = createVenioClient({
+    sessionFile,
+    now: () => Date.parse('2026-11-26T12:05:00Z'),
+    browserRefresh: async ({ reauthenticate }) => ({
+      cookies: new Map([['session', reauthenticate ? 'another-account' : 'original-account']]),
+      state: parseVenioPage(venioHtml({ user: reauthenticate ? 42 : 79986, activities: [sampleActivity] }))
+    }),
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/')) {
+        return recoverViaBrowser
+          ? new Response(null, { status: 302, headers: { location: '/login' } })
+          : new Response(venioHtml({ user: 42, activities: [sampleActivity] }), {
+            headers: { 'Set-Cookie': 'session=another-account' }
+          });
+      }
+      submittedUsers.push(JSON.parse(init.body).user);
+      return Response.json({ message: 'Unauthenticated.' }, { status: 401 });
+    }
+  });
+  try {
+    await client.prime({ quiet: true });
+    for (const useBrowser of [false, true]) {
+      recoverViaBrowser = useBrowser;
+      await assert.rejects(client.submitCode('123456'), /different account/);
+      assert.deepEqual(JSON.parse(await readFile(sessionFile, 'utf8')), [['session', 'original-account']]);
+    }
+    assert.deepEqual(submittedUsers, [79986, 79986]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('terminal session verification replaces a rejected token before the attendance form', async () => {
+  let cachedCookie = 'stale';
+  let status = 401;
+  let activities = [sampleActivity];
+  const cookie = { name: 'session', value: 'fresh', domain: 'venio.kcl.ac.uk' };
+  const microsoftCookie = { name: 'sign-in', value: 'active', domain: '.login.microsoftonline.com' };
+  const checkedTokens = [];
+  const context = {
+    cookies: async () => [microsoftCookie, { ...cookie, value: cachedCookie }],
+    clearCookies: async ({ domain }) => {
+      assert.match('venio.kcl.ac.uk', domain);
+      assert.doesNotMatch('keats.kcl.ac.uk', domain);
+      assert.doesNotMatch('login.microsoftonline.com', domain);
+      cachedCookie = undefined;
+    },
+    addCookies: async cookies => {
+      assert.equal(cachedCookie, undefined);
+      assert.deepEqual(cookies, [cookie]);
+      cachedCookie = cookies[0].value;
+    },
+    request: {
+      get: async (url, options) => {
+        assert.equal(url, `https://venio.kcl.ac.uk/api/activity/get-activity-attendance-window/${sampleActivity.id}`);
+        checkedTokens.push(options.headers.Authorization);
+        const result = cachedCookie === 'fresh' && status === 401 ? 200 : status;
+        return { ok: () => result === 200, status: () => result };
+      }
+    }
+  };
+  const page = {
+    context: () => context,
+    goto: async () => ({ ok: () => true, text: async () => venioHtml({ token: cachedCookie, activities }) })
+  };
+
+  const verification = await verifyBrowserSession(page, async options => {
+    assert.deepEqual(options, { reauthenticate: true, expectedUser: 79986, profileCookies: [microsoftCookie] });
+    assert.equal(cachedCookie, 'stale');
+    return { browserCookies: [cookie] };
+  });
+  assert.equal(verification, 'verified');
+  assert.equal(cachedCookie, 'fresh');
+  assert.deepEqual(checkedTokens, ['Bearer stale', 'Bearer fresh']);
+
+  status = 503;
+  await assert.rejects(verifyBrowserSession(page), /API verification returned HTTP 503/);
+  activities = [];
+  assert.equal(await verifyBrowserSession(page), 'no-activity');
 });
