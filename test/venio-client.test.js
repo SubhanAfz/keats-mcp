@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createVenioClient, parseVenioPage, sanitizeError, selectActivities, signIn, verifyBrowserSession } from '../src/auto-venio.js';
@@ -16,6 +16,18 @@ const sampleActivity = {
   attendance_ends_at: '2026-11-26T14:00:00+00:00',
   activity: { TTD_Name: '6CCS3CIS' }
 };
+
+const attendanceWindowEndpoint = 'https://venio.kcl.ac.uk/api/activity/get-activity-attendance-window/';
+const attendanceWindowUrl = attendanceWindowEndpoint + sampleActivity.id;
+
+function clientWithWorkingApiProbe({ fetchImpl, ...options }) {
+  return createVenioClient({
+    ...options,
+    fetchImpl: (url, init) => url.startsWith(attendanceWindowEndpoint)
+      ? Promise.resolve(Response.json({}))
+      : fetchImpl(url, init)
+  });
+}
 
 test('parseVenioPage and selectActivities extract primed state and filter live unmarked classes', () => {
   assert.equal(parseVenioPage('<html><body>Please sign in</body></html>'), null);
@@ -34,6 +46,205 @@ test('parseVenioPage and selectActivities extract primed state and filter live u
   assert.deepEqual(selected.unmarked.map(a => a.id), [3]);
 });
 
+test('watcher verifies attendance API access and repairs stale auth while priming', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'venio-priming-test-'));
+  const sessionFile = join(dir, 'session.json');
+  const oldCookies = [['session', 'old-cookie']];
+  const freshCookies = [['session', 'fresh-cookie']];
+  const oldHtml = venioHtml({ token: 'old-token', activities: [sampleActivity] });
+  const freshHtml = venioHtml({ token: 'fresh-token', activities: [sampleActivity] });
+  const requests = [];
+  let cancelledProbe = false;
+  let onRefresh;
+  let allowRefresh;
+  const refreshing = new Promise(resolve => { onRefresh = resolve; });
+  const continueRefresh = new Promise(resolve => { allowRefresh = resolve; });
+  const client = createVenioClient({
+    sessionFile,
+    now: () => Date.parse('2026-11-26T12:05:00Z'),
+    browserRefresh: async options => {
+      assert.deepEqual(options, { reauthenticate: true, expectedUser: 79986 });
+      onRefresh();
+      await continueRefresh;
+      return { cookies: new Map(freshCookies), state: parseVenioPage(freshHtml) };
+    },
+    fetchImpl: async (url, init) => {
+      if (url === 'https://venio.kcl.ac.uk/') {
+        requests.push('timetable');
+        return new Response(oldHtml);
+      }
+      requests.push([init.method ?? 'GET', init.headers.Authorization, init.headers.Cookie]);
+      if (url === attendanceWindowUrl) {
+        return init.headers.Authorization === 'Bearer old-token'
+          ? new Response(new ReadableStream({ cancel() { cancelledProbe = true; } }), { status: 401 })
+          : Response.json({});
+      }
+      assert.equal(url, 'https://venio.kcl.ac.uk/api/student/mark-attendance');
+      return Response.json({ status: 'ok' });
+    }
+  });
+  await writeFile(sessionFile, JSON.stringify(oldCookies));
+  const stop = client.startKeepAlive();
+  try {
+    await Promise.race([refreshing, client.prime()]);
+    assert.equal(cancelledProbe, true);
+    assert.deepEqual(requests, ['timetable', ['GET', 'Bearer old-token', 'session=old-cookie']]);
+    const submission = client.submitCode('123456');
+    allowRefresh();
+    await submission;
+    assert.deepEqual(requests, [
+      'timetable',
+      ['GET', 'Bearer old-token', 'session=old-cookie'],
+      ['GET', 'Bearer fresh-token', 'session=fresh-cookie'],
+      ['POST', 'Bearer fresh-token', 'session=fresh-cookie']
+    ]);
+    assert.deepEqual(JSON.parse(await readFile(sessionFile, 'utf8')), freshCookies);
+  } finally {
+    stop();
+    allowRefresh();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a 401 during startup still pins the timetable account on subsequent recovery attempts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'venio-priming-account-test-'));
+  const sessionFile = join(dir, 'session.json');
+  const expectedUsers = [];
+  let timetableReads = 0;
+  const client = createVenioClient({
+    sessionFile,
+    browserRefresh: async ({ expectedUser }) => {
+      expectedUsers.push(expectedUser);
+      return {
+        cookies: new Map([['session', 'wrong-account']]),
+        state: parseVenioPage(venioHtml({ user: 42, activities: [sampleActivity] }))
+      };
+    },
+    fetchImpl: async (url, init) => {
+      assert.notEqual(init.method, 'POST');
+      if (url === attendanceWindowUrl) return new Response(null, { status: 401 });
+      assert.equal(url, 'https://venio.kcl.ac.uk/');
+      return ++timetableReads === 1 ? new Response(venioHtml({ activities: [sampleActivity] })) :
+        new Response(null, { status: 302, headers: { location: '/login' } });
+    }
+  });
+  try {
+    await writeFile(sessionFile, JSON.stringify([['session', 'original-account']]));
+    await assert.rejects(client.prime(), /different account/);
+    await assert.rejects(client.submitCode('123456'), /different account/);
+    assert.deepEqual(expectedUsers, [79986, 79986]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a priming refresh cannot switch a queued code to a different class', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'venio-priming-class-test-'));
+  const otherActivity = { ...sampleActivity, id: sampleActivity.id + 1 };
+  const client = clientWithWorkingApiProbe({
+    sessionFile: join(dir, 'session.json'),
+    now: () => Date.parse('2026-11-26T12:05:00Z'),
+    browserRefresh: async () => ({
+      cookies: new Map([['session', 'old-cookie']]),
+      state: parseVenioPage(venioHtml({ activities: [sampleActivity] }))
+    }),
+    fetchImpl: async (url, init) => {
+      assert.notEqual(init.method, 'POST');
+      return new Response(venioHtml({ activities: [otherActivity] }));
+    }
+  });
+  try {
+    await client.prime();
+    const refresh = client.prime();
+    await assert.rejects(client.submitCode('123456'), /active Venio class changed/);
+    await refresh;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a delayed auth redirect retries with the session already verified by a concurrent refresh', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'venio-priming-post-test-'));
+  let finishOldPost;
+  const oldPost = new Promise(resolve => { finishOldPost = resolve; });
+  const tokens = [];
+  let browserCalls = 0;
+  const client = clientWithWorkingApiProbe({
+    sessionFile: join(dir, 'session.json'),
+    now: () => Date.parse('2026-11-26T12:05:00Z'),
+    browserRefresh: async () => {
+      assert.equal(++browserCalls, 1);
+      return {
+        cookies: new Map([['session', 'old-cookie']]),
+        state: parseVenioPage(venioHtml({ token: 'old-token', activities: [sampleActivity] }))
+      };
+    },
+    fetchImpl: async (url, init) => {
+      if (url === 'https://venio.kcl.ac.uk/') {
+        return new Response(venioHtml({ token: 'new-token', activities: [sampleActivity] }));
+      }
+      tokens.push(init.headers.Authorization);
+      return tokens.length === 1 ? oldPost : Response.json({ status: 'ok' });
+    }
+  });
+  try {
+    await client.prime();
+    const submission = client.submitCode('123456');
+    assert.deepEqual(tokens, ['Bearer old-token']);
+    await client.prime({ quiet: true });
+    finishOldPost(new Response(null, { status: 302, headers: { location: '/login' } }));
+    await submission;
+    assert.deepEqual(tokens, ['Bearer old-token', 'Bearer new-token']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a timetable refresh preserves attendance confirmed during the API probe', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'venio-priming-record-test-'));
+  const html = venioHtml({ activities: [sampleActivity] });
+  let finishPost;
+  let finishProbe;
+  let probeStarted;
+  const post = new Promise(resolve => { finishPost = resolve; });
+  const probe = new Promise(resolve => { finishProbe = resolve; });
+  const probing = new Promise(resolve => { probeStarted = resolve; });
+  let probeCount = 0;
+  let postCount = 0;
+  const client = createVenioClient({
+    sessionFile: join(dir, 'session.json'),
+    now: () => Date.parse('2026-11-26T12:05:00Z'),
+    browserRefresh: async () => ({
+      cookies: new Map([['session', 'session-cookie']]),
+      state: parseVenioPage(html)
+    }),
+    fetchImpl: async url => {
+      if (url === 'https://venio.kcl.ac.uk/') return new Response(html);
+      if (url === attendanceWindowUrl) {
+        if (++probeCount === 1) return Response.json({});
+        probeStarted();
+        return probe;
+      }
+      assert.equal(++postCount, 1);
+      return post;
+    }
+  });
+  try {
+    await client.prime();
+    const submission = client.submitCode('123456');
+    const refresh = client.prime();
+    await probing;
+    finishPost(Response.json({ status: 'ok' }));
+    await submission;
+    finishProbe(Response.json({}));
+    await refresh;
+    await client.submitCode('654321');
+    assert.equal(postCount, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('createVenioClient recovers via HTTP when token refreshes and via Chromium when HTTP token is stale', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'venio-client-test-'));
   try {
@@ -41,7 +252,7 @@ test('createVenioClient recovers via HTTP when token refreshes and via Chromium 
     let httpBrowserCalls = 0;
     let httpPostCalls = 0;
     const httpAuthHeaders = [];
-    const httpClient = createVenioClient({
+    const httpClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'http-session.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => {
@@ -76,7 +287,7 @@ test('createVenioClient recovers via HTTP when token refreshes and via Chromium 
     let staleBrowserCalls = 0;
     let stalePostCalls = 0;
     const staleAuthHeaders = [];
-    const staleClient = createVenioClient({
+    const staleClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'stale-session.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async ({ reauthenticate } = {}) => {
@@ -110,7 +321,7 @@ test('createVenioClient recovers via HTTP when token refreshes and via Chromium 
     let diffBrowserCalls = 0;
     let diffPostCalls = 0;
     const diffAuthHeaders = [];
-    const diffClient = createVenioClient({
+    const diffClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'diff-session.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => {
@@ -141,7 +352,7 @@ test('createVenioClient recovers via HTTP when token refreshes and via Chromium 
     // 4. Recovery launches Chromium at most once when prime() already fell back to Chromium
     let onceBrowserCalls = 0;
     let oncePostCalls = 0;
-    const onceClient = createVenioClient({
+    const onceClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'once-session.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => {
@@ -174,7 +385,7 @@ test('createVenioClient handles 302 recovery, rechecks eligibility after recover
     // 302 redirect triggers Chromium recovery and retries POST when class is still sole eligible
     let browserCalls = 0;
     let postCalls = 0;
-    const redirectClient = createVenioClient({
+    const redirectClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'redirect.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => {
@@ -201,7 +412,7 @@ test('createVenioClient handles 302 recovery, rechecks eligibility after recover
     // Recovery recheck: if refreshed schedule shows the class is already recorded, do not retry POST
     let recheckBrowserCalls = 0;
     let recheckPostCalls = 0;
-    const recheckClient = createVenioClient({
+    const recheckClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'recheck.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => {
@@ -225,7 +436,7 @@ test('createVenioClient handles 302 recovery, rechecks eligibility after recover
     // Recovery recheck: a different class being recorded must NOT count as success for the original class
     const otherActivity = { ...sampleActivity, id: 167499 };
     let otherRecheckCalls = 0;
-    const otherRecheckClient = createVenioClient({
+    const otherRecheckClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'other-recheck.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => {
@@ -245,7 +456,7 @@ test('createVenioClient handles 302 recovery, rechecks eligibility after recover
     // Overlapping classes require manual selection and send no POST
     const overlapActivity = { ...sampleActivity, id: 167461 };
     let overlapPosts = 0;
-    const overlapClient = createVenioClient({
+    const overlapClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'overlap.json'),
       now: () => Date.parse('2026-11-26T12:05:00Z'),
       browserRefresh: async () => ({
@@ -262,7 +473,7 @@ test('createVenioClient handles 302 recovery, rechecks eligibility after recover
     assert.equal(overlapPosts, 0);
 
     // Stalled response body aborts at httpTimeoutMs
-    const stallClient = createVenioClient({
+    const stallClient = clientWithWorkingApiProbe({
       sessionFile: join(dir, 'stall.json'),
       httpTimeoutMs: 50,
       now: () => Date.parse('2026-11-26T12:05:00Z'),
@@ -332,7 +543,7 @@ test('Venio recovery rejects a different account without using or saving its ses
   const sessionFile = join(dir, 'session.json');
   let recoverViaBrowser = false;
   const submittedUsers = [];
-  const client = createVenioClient({
+  const client = clientWithWorkingApiProbe({
     sessionFile,
     now: () => Date.parse('2026-11-26T12:05:00Z'),
     browserRefresh: async ({ reauthenticate }) => ({
@@ -358,7 +569,7 @@ test('Venio recovery rejects a different account without using or saving its ses
       await assert.rejects(client.submitCode('123456'), /different account/);
       assert.deepEqual(JSON.parse(await readFile(sessionFile, 'utf8')), [['session', 'original-account']]);
     }
-    assert.deepEqual(submittedUsers, [79986, 79986]);
+    assert.deepEqual(submittedUsers, [79986]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

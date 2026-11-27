@@ -267,18 +267,26 @@ function isAuthFailure(result) {
   return isAuthRedirect(result) || (result.status === 401 && result.body?.message === 'Unauthenticated.');
 }
 
-async function probeBrowserSession(context, state) {
+function activityWindowUrl(state) {
   const activityId = Number(state.activities[0]?.id ?? state.recordedIds.values().next().value);
-  if (!Number.isInteger(activityId)) return 'no-activity';
-  const response = await context.request.get(`${attendanceWindowEndpoint}/${activityId}`, {
+  return Number.isInteger(activityId) ? `${attendanceWindowEndpoint}/${activityId}` : null;
+}
+
+function apiVerification(status) {
+  if (status === 401 || isAuthRedirect({ status })) return 'rejected';
+  if (status < 200 || status >= 300) throw new VenioError(`Venio API verification returned HTTP ${status}.`);
+  return 'verified';
+}
+
+async function probeBrowserSession(context, state) {
+  const url = activityWindowUrl(state);
+  if (!url) return 'no-activity';
+  const response = await context.request.get(url, {
     headers: { Accept: 'application/json', Authorization: `Bearer ${state.authToken}` },
     maxRedirects: 0,
     timeout: defaultHttpTimeoutMs
   });
-  const status = response.status();
-  if (status === 401 || isAuthRedirect({ status })) return 'rejected';
-  if (!response.ok()) throw new VenioError(`Venio API verification returned HTTP ${status}.`);
-  return 'verified';
+  return apiVerification(response.status());
 }
 
 export async function verifyBrowserSession(page, refreshSession = browserSignInAndReadState) {
@@ -313,10 +321,13 @@ export function createVenioClient({
   let cookies = new Map();
   let cookiesLoaded = false;
   let state = null;
+  let accountUser;
+  let verification;
   let lastRefreshedAt = 0;
   let lastPrimeSource = 'http';
   let inFlightPrime = null;
   let inFlightReauthentication;
+  let confirmedDuringPrime;
 
   async function readHttpState(sessionCookies) {
     if (!sessionCookies.size) return null;
@@ -333,6 +344,32 @@ export function createVenioClient({
     return response.status === 200 ? parseVenioPage(text) : null;
   }
 
+  async function verifyHttpState(candidate, sessionCookies) {
+    accountUser ??= candidate.user;
+    if (candidate.user !== accountUser) {
+      throw new VenioError('Venio signed in to a different account.');
+    }
+    const url = activityWindowUrl(candidate);
+    if (!url) return 'no-activity';
+    const status = await withTimeout(httpTimeoutMs, async signal => {
+      const response = await fetchImpl(url, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${candidate.authToken}`,
+          Cookie: formatCookieHeader(sessionCookies)
+        },
+        redirect: 'manual',
+        signal
+      });
+      mergeSetCookies(sessionCookies, response);
+      void response.body?.cancel().catch(() => {});
+      return response.status;
+    });
+    const checked = apiVerification(status);
+    if (checked === 'rejected') verification = 'rejected';
+    return checked;
+  }
+
   async function prime({ quiet = false, reauthenticate } = {}) {
     while (inFlightPrime) {
       if (!reauthenticate || inFlightReauthentication === reauthenticate || inFlightReauthentication === 'always') {
@@ -343,26 +380,41 @@ export function createVenioClient({
     const started = now();
     const forceSignIn = reauthenticate === 'always';
     inFlightReauthentication = reauthenticate;
+    confirmedDuringPrime = new Set();
     inFlightPrime = (async () => {
       let source = 'http';
       let nextCookies = cookiesLoaded ? new Map(cookies) : await loadSavedCookies(sessionFile);
       let next = forceSignIn ? null : await readHttpState(nextCookies).catch(() => null);
-      if (!next) {
+      let nextVerification = next ? await verifyHttpState(next, nextCookies) : undefined;
+      if (!next || nextVerification === 'rejected') {
+        if (nextVerification === 'rejected') console.log('Venio rejected the cached API session. Signing in again.');
         source = 'browser';
-        const result = await browserRefresh({ reauthenticate: Boolean(reauthenticate), expectedUser: state?.user });
-        nextCookies = result.cookies;
-        next = result.state || await readHttpState(nextCookies);
+        const refresh = async freshSignIn => {
+          const result = await browserRefresh({ reauthenticate: freshSignIn, expectedUser: accountUser });
+          nextCookies = result.cookies;
+          next = result.state || await readHttpState(nextCookies);
+          if (!next) throw new VenioError('Venio session could not be primed.');
+          nextVerification = await verifyHttpState(next, nextCookies);
+        };
+        const freshSignIn = Boolean(reauthenticate) || verification === 'rejected';
+        if (freshSignIn) verification = 'rejected';
+        await refresh(freshSignIn);
+        if (!freshSignIn && nextVerification === 'rejected') await refresh(true);
       }
-      if (!next) throw new VenioError('Venio session could not be primed.');
-      if (state && next.user !== state.user) throw new VenioError('Venio signed in to a different account.');
+      if (nextVerification === 'rejected') {
+        throw new VenioError('Venio still refused API authentication after signing in again.');
+      }
       cookies = nextCookies;
       cookiesLoaded = true;
+      for (const id of confirmedDuringPrime) next.recordedIds.add(id);
       state = next;
+      verification = nextVerification;
       lastRefreshedAt = now();
       await saveCookies(cookies, sessionFile).catch(() => {});
       lastPrimeSource = source;
       if (!quiet || source === 'browser') {
-        console.log(`Venio primed via ${source} (${state.activities.length} activities) in ${now() - started}ms.`);
+        const status = verification === 'verified' ? 'API ready' : 'no activity available to verify API access';
+        console.log(`Venio primed via ${source} (${state.activities.length} activities, ${status}) in ${now() - started}ms.`);
       }
       return state;
     })();
@@ -371,11 +423,13 @@ export function createVenioClient({
     } finally {
       inFlightPrime = null;
       inFlightReauthentication = undefined;
+      confirmedDuringPrime = undefined;
     }
   }
 
   async function postCode(activityId, code) {
     const sessionCookies = cookies;
+    const submissionState = state;
     try {
       return await withTimeout(httpTimeoutMs, async signal => {
         const response = await fetchImpl(attendanceEndpoint, {
@@ -385,27 +439,57 @@ export function createVenioClient({
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
+            Authorization: `Bearer ${submissionState.authToken}`,
             Cookie: formatCookieHeader(sessionCookies)
           },
           body: JSON.stringify({
             activity_datetime_id: activityId,
             code,
-            user: state.user
+            user: submissionState.user
           })
         });
         mergeSetCookies(sessionCookies, response);
         const body = await response.json().catch(() => null);
-        return { ok: response.ok, status: response.status, body };
+        const result = { ok: response.ok, status: response.status, body };
+        if (state === submissionState && isAuthFailure(result)) verification = 'rejected';
+        return result;
       });
     } catch (error) {
       throw new VenioError(`Venio submission request ${sanitizeError(error, 'failed')}.`);
     }
   }
 
+  function ensureActivityEligible(activity) {
+    if (state.recordedIds.has(Number(activity.id))) {
+      console.log('Venio already recorded attendance for the current class.');
+      return false;
+    }
+    const { unmarked } = selectActivities(state, now());
+    if (!unmarked.length) {
+      throw new VenioError('Venio has no class accepting a check-in code right now.');
+    }
+    if (unmarked.length > 1) {
+      throw new VenioError('Run auto-venio in a terminal to choose between overlapping classes.');
+    }
+    if (Number(unmarked[0].id) !== Number(activity.id)) {
+      throw new VenioError('The active Venio class changed during sign-in recovery.');
+    }
+    return true;
+  }
+
   async function submitCode(code) {
     const started = now();
-    if (!state) await prime();
+    const cached = selectActivities(state, started).unmarked;
+    if (cached.length > 1) {
+      throw new VenioError('Run auto-venio in a terminal to choose between overlapping classes.');
+    }
+    if (inFlightPrime) {
+      await inFlightPrime.catch(error => {
+        if (verification !== 'verified') throw error;
+      });
+    }
+    if (!state || verification === 'rejected') await prime();
+    if (cached[0] && !ensureActivityEligible(cached[0])) return;
 
     let { unmarked, alreadyRecorded } = selectActivities(state, now());
     if (!unmarked.length) {
@@ -426,24 +510,20 @@ export function createVenioClient({
     if (unmarked.length > 1) {
       throw new VenioError('Run auto-venio in a terminal to choose between overlapping classes.');
     }
+    if (verification !== 'verified') throw new VenioError('Venio API authentication could not be verified.');
 
-    function ensureActivityEligible(activity) {
-      if (state.recordedIds.has(Number(activity.id))) return 'recorded';
-      const refreshed = selectActivities(state, now());
-      if (!refreshed.unmarked.length) {
-        throw new VenioError('Venio has no class accepting a check-in code right now.');
-      }
-      if (refreshed.unmarked.length > 1) {
-        throw new VenioError('Run auto-venio in a terminal to choose between overlapping classes.');
-      }
-      if (Number(refreshed.unmarked[0].id) !== Number(activity.id)) {
-        throw new VenioError('The active Venio class changed during sign-in recovery.');
-      }
-      return 'eligible';
-    }
-
-    const activity = unmarked[0];
+    const activity = cached[0] ?? unmarked[0];
+    const previousState = state;
+    const previousCookieHeader = formatCookieHeader(cookies);
     let result = await postCode(activity.id, code);
+    if (isAuthFailure(result)) {
+      await inFlightPrime?.catch(() => {});
+      if (verification === 'verified' && state !== previousState &&
+          (state.authToken !== previousState.authToken || formatCookieHeader(cookies) !== previousCookieHeader)) {
+        if (!ensureActivityEligible(activity)) return;
+        result = await postCode(activity.id, code);
+      }
+    }
     if (isAuthFailure(result)) {
       const prevToken = state.authToken;
       let triedBrowser = false;
@@ -458,23 +538,19 @@ export function createVenioClient({
           await prime({ reauthenticate: 'always' });
         }
       }
-      if (ensureActivityEligible(activity) === 'recorded') {
-        console.log('Venio already recorded attendance for the current class.');
-        return;
-      }
+      if (!ensureActivityEligible(activity)) return;
       result = await postCode(activity.id, code);
       if (!triedBrowser && isAuthFailure(result)) {
         await prime({ reauthenticate: 'always' });
-        if (ensureActivityEligible(activity) === 'recorded') {
-          console.log('Venio already recorded attendance for the current class.');
-          return;
-        }
+        if (!ensureActivityEligible(activity)) return;
         result = await postCode(activity.id, code);
       }
     }
 
     if (result.ok && result.body?.status === 'ok') {
-      state.recordedIds.add(Number(activity.id));
+      const id = Number(activity.id);
+      state.recordedIds.add(id);
+      confirmedDuringPrime?.add(id);
       lastRefreshedAt = now();
       const name = activity.activity?.TTD_Name || activity.id;
       console.log(`Venio recorded your attendance for ${name} in ${now() - started}ms.`);
