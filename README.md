@@ -45,37 +45,6 @@ The password and setup key are hidden during entry and stored as plaintext in `k
 
 When the server detects a signed-out session, it opens Chromium in the background, signs in, and retries the KEATS request. If Microsoft requires an authenticator push approval or another interactive check, use `npm run login`. After a failed auto-login attempt, restart the server to try again. Run `npm run login -- --forget-auto-login` to remove the saved credentials.
 
-## Venio attendance
-
-Use `auto-venio` on a machine with Chromium and a graphical desktop. Pass the attendance code you received for your class:
-
-```sh
-npm run auto-venio -- YOUR_CODE
-```
-
-The command opens the same browser profile as `npm run login` and reuses its King’s sign-in. It also uses the existing KEATS auto-login settings if Microsoft asks you to sign in again. If interactive sign-in is required, finish it in the browser window. Use the same `KEATS_PROFILE` and `KEATS_CHROMIUM_PATH` settings for both commands, and close the KEATS login window before starting `auto-venio`.
-
-If Venio offers check-in for several classes, the command prompts you to select the class. It submits the code through Venio’s form and checks the refreshed attendance record.
-
-### WhatsApp code candidates
-
-On Windows, run `npm run whatsapp:link:window` to open a pairing window with a QR code that refreshes automatically. On other platforms, `npm run whatsapp:link` prints the path to the current QR image. Scan the code from **Linked Devices** in WhatsApp. The WhatsApp session is stored in `~/.local/share/auto-venio/whatsapp`. Set `AUTO_VENIO_WHATSAPP_AUTH` to use another private directory.
-
-```sh
-npm run whatsapp:listen -- "Exact group title"
-```
-
-The listener watches new text messages in the selected group. It prints a candidate when the message contains just 1–10 digits, ignoring surrounding whitespace. It preserves leading zeroes. It sends no WhatsApp messages, receipts, or presence updates. WhatsApp still receives the protocol traffic needed to keep the linked device connected.
-
-For automatic check-in, verify the Venio sign-in once, then run the watcher with the group name:
-
-```sh
-npm run auto-venio -- --sign-in
-npm run auto-venio:whatsapp -- "Exact group title"
-```
-
-The watcher submits codes one at a time through `auto-venio`. When several classes are open for check-in, use the manual command to select the class.
-
 ## Docker
 
 Create the default host directories and build the image:

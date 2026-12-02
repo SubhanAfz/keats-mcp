@@ -34,17 +34,9 @@ systemctl --user enable --now keats-deploy.timer
 ```
 
 Use `journalctl --user -u keats-deploy.service` for build and rollout logs. The active commit is recorded in `~/.local/state/keats-deploy/revision`. The image tagged `keats-mcp:previous` is available for manual rollback. Stop the timer before manually changing the active image. Reinstall the deployment script or systemd units when those files change.
-
-## Optional Auto Venio WhatsApp watcher
-
-To run the headless WhatsApp watcher on the Pi using the same `keats-mcp` image and saved KEATS auto-login profile, copy your linked WhatsApp auth directory to `~/.local/share/auto-venio/whatsapp` (mode `700`), install the unit, and set your group title (and custom `KEATS_HOST_PROFILE` if needed) in a drop-in override:
+If the old Auto Venio watcher was enabled, disable it and reinstall the deployment script before deploying this revision:
 
 ```sh
-install -D -m 644 systemd/keats-auto-venio.service ~/.config/systemd/user/keats-auto-venio.service
-install -d ~/.config/systemd/user/keats-auto-venio.service.d
-printf '%s\n' '[Service]' 'Environment="AUTO_VENIO_GROUP=Exact group title"' > ~/.config/systemd/user/keats-auto-venio.service.d/config.conf
-systemctl --user daemon-reload
-systemctl --user enable --now keats-auto-venio.service
+systemctl --user disable --now keats-auto-venio.service
+install -D -m 755 deploy/pi-deploy.sh ~/.local/share/keats-deploy/pi-deploy.sh
 ```
-
-When enabled, `pi-deploy.sh` restarts `keats-auto-venio.service` automatically after each image rollout.
