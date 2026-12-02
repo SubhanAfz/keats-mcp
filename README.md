@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/keats-mcp.svg" width="200" alt="King's College London KEATS MCP">
 
 # KEATS MCP
 
