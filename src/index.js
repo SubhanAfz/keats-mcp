@@ -20,4 +20,6 @@ server.registerTool('read_page', { description: 'Read text and links from a KEAT
 server.registerResource('download', new ResourceTemplate('keats://download/{id}', { list: undefined }), { description: 'A temporary KEATS download. Available for five minutes and limited to 10 MiB.' }, async (uri, { id }) => ({ contents: [{ uri: uri.href, ...await readSharedResource(id) }] }));
 server.registerTool('download_file', { description: 'Download a KEATS file or video. Videos are transcribed with OpenAI when configured. Returns local paths and temporary links; video MCP resources contain only the transcript.', inputSchema: { url: z.string() }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } }, async ({ url }) => { try { return await createDownloadResult(await downloadFile(url)); } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; } });
 await server.connect(new StdioServerTransport());
-void startSessionRefresh().catch(() => {});
+void startSessionRefresh().catch(error => {
+  console.error(`KEATS keep-alive could not start. ${error.message}`);
+});

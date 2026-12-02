@@ -1,17 +1,26 @@
 # KEATS MCP configuration
 
+Copy [`.env.example`](../.env.example) to `.env` and edit the settings you need.
+
 ## Local settings
 
 The MCP server uses standard input and output (stdio). The MCP client starts the server.
-If your client supports an `env` field, add the settings to the `keats` server entry.
+Set variables in the `keats` server entry's `env` field, or add `--env-file=/absolute/path/to/.env` as a Node.js argument before the script path (Node.js 20.6 or later). When running the login command with the same file, use `node --env-file=.env src/login.js` from the checkout.
 
 | Setting | Purpose | Default |
 | --- | --- | --- |
 | `KEATS_PROFILE` | Browser profile and saved session | `~/.local/share/keats-mcp/browser` |
 | `KEATS_DOWNLOAD_DIR` | Download directory | `~/Downloads/keats-mcp` |
 | `KEATS_CHROMIUM_PATH` | Path to a Chromium executable | Chromium from Playwright |
+| `KEATS_AUTO_LOGIN` | Set to `0` to disable automatic sign-in | Enabled when credentials are saved |
+| `KEATS_KEEP_ALIVE_URL` | KEATS page to request, as a path or an HTTPS URL on `keats.kcl.ac.uk` | `/my/` |
+| `KEATS_KEEP_ALIVE_INTERVAL_SECONDS` | Whole seconds between requests, with `0` to disable keep-alive | `900` (15 minutes) |
+| `OPENAI_API_KEY` | Enable [video transcripts](#video-transcripts) | Unset |
+| `KEATS_PUBLIC_URL` | Enable [temporary HTTPS download links](#temporary-download-links) | Unset |
 
-Use the same profile for `npm run login` and the MCP server. Keep the profile private because it contains your session. The server checks KEATS about every 15 minutes and saves updated cookies after a successful signed-in visit.
+Use the same profile for `npm run login` and the MCP server. Keep the profile private because it contains your session.
+
+When keep-alive is enabled and a saved session or automatic sign-in credentials are available, the server requests the page at startup and then at the configured interval. It saves updated cookies after a successful signed-in visit. The maximum interval is 2,147,483 seconds. Restart the MCP client after changing these settings.
 
 To use a system copy of Chromium, skip `npx playwright install chromium`. Set `KEATS_CHROMIUM_PATH` for both the login command and the MCP server.
 
@@ -41,10 +50,12 @@ Compose reads settings from the project's `.env` file. Keep this file private. T
 
 | Setting | Purpose |
 | --- | --- |
-| `KEATS_HOST_PROFILE` | Absolute path to an existing host profile directory |
-| `KEATS_HOST_DOWNLOAD_DIR` | Absolute path to an existing host download directory |
+| `KEATS_HOST_PROFILE` | Absolute path to an existing host profile directory. Defaults to `$HOME/.local/share/keats-mcp/browser`. |
+| `KEATS_HOST_DOWNLOAD_DIR` | Absolute path to an existing host download directory. Defaults to `$HOME/Downloads/keats-mcp`. |
 | `KEATS_UID`, `KEATS_GID` | Numeric host user and group IDs, if they differ from `1000`. Use `id -u` and `id -g` to find them. |
-| `KEATS_AUTO_LOGIN` | Set to `1` to enable automatic sign-in. |
+| `KEATS_AUTO_LOGIN` | Defaults to `0`. Set to `1` to enable automatic sign-in. |
+| `KEATS_KEEP_ALIVE_URL` | KEATS page to request. Defaults to `/my/`. |
+| `KEATS_KEEP_ALIVE_INTERVAL_SECONDS` | Seconds between keep-alive requests. Defaults to `900`. Set to `0` to disable. |
 | `OPENAI_API_KEY` | Enable [video transcripts](#video-transcripts). |
 | `KEATS_PUBLIC_URL` | Enable [temporary download links](#temporary-download-links). |
 
@@ -109,9 +120,14 @@ The server saves a private `.transcript.txt` file beside the video. If transcrip
 
 ## Temporary download links
 
-Set `KEATS_PUBLIC_URL` on the MCP server to the origin of your HTTPS download service. Run `node src/share-server.js` on the same machine. Use the same `KEATS_DOWNLOAD_DIR` for both processes.
+Set `KEATS_PUBLIC_URL` on the MCP server to the origin of your HTTPS download service. On the same machine, run `node --env-file=.env src/share-server.js` from the checkout if you use a local `.env` file. If you set the environment directly, run `node src/share-server.js`. Use the same `KEATS_DOWNLOAD_DIR` for both processes.
 
-Configure HTTPS and DNS for the service. Route `/download/` through a reverse proxy over a trusted network. Keep download URLs out of proxy access logs. Use `KEATS_SHARE_HOST` and `KEATS_SHARE_PORT` to change the default address, `127.0.0.1:8787`. Restart the MCP client after changing the server environment.
+Configure HTTPS and DNS for the service. Route `/download/` through a reverse proxy over a trusted network. Keep download URLs out of proxy access logs. Set the following variables in the download service environment. Restart the affected process after changing its environment.
+
+| Setting | Purpose | Default |
+| --- | --- | --- |
+| `KEATS_SHARE_HOST` | Address the download service binds to | `127.0.0.1` |
+| `KEATS_SHARE_PORT` | Port the download service listens on | `8787` |
 
 For Docker, run a second container with the same download mount and user IDs. This example uses the default host directory and publishes the service on the host's loopback interface.
 

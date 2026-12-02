@@ -49,6 +49,7 @@ Check individual assignments for deadlines that may be missing from the calendar
 ## Documentation
 
 - [Local settings and automatic sign-in](docs/configuration.md#local-settings)
+- [Example environment file](.env.example)
 - [Docker setup](docs/configuration.md#docker)
 - [Downloads and limits](docs/configuration.md#downloads)
 - [Video transcripts](docs/configuration.md#video-transcripts)

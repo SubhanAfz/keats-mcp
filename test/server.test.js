@@ -41,6 +41,64 @@ test('session storage persists a cookie securely and refuses missing sessions', 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('keep-alive uses the configured KEATS page and interval and can be disabled', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const dir = await mkdtemp(join(tmpdir(), 'keats-keep-alive-test-'));
+  try {
+    const script = `
+      import assert from 'node:assert/strict';
+      import { readFile, writeFile } from 'node:fs/promises';
+      import { keepAliveConfig, origin, sessionFile } from './src/config.js';
+      import { startSessionRefresh } from './src/http.js';
+
+      const cookie = { name: 'MoodleSession', value: 'old', domain: 'keats.kcl.ac.uk', path: '/', secure: true };
+      await writeFile(sessionFile, JSON.stringify([cookie]));
+      assert.deepEqual(keepAliveConfig(), { url: new URL('/my/', origin), intervalMs: 900000 });
+
+      let tick;
+      globalThis.setInterval = (callback, delay) => {
+        assert.equal(delay, 300000);
+        tick = callback;
+        return { unref() {} };
+      };
+      const requests = [];
+      globalThis.fetch = async (url, { headers }) => {
+        requests.push([url.href, headers.cookie]);
+        const response = new Response('<title>Calendar</title>', {
+          headers: { 'content-type': 'text/html', 'set-cookie': 'MoodleSession=new; Path=/; Secure' }
+        });
+        Object.defineProperty(response, 'url', { value: url.href });
+        return response;
+      };
+
+      process.env.KEATS_KEEP_ALIVE_INTERVAL_SECONDS = '0';
+      await startSessionRefresh();
+      assert.equal(tick, undefined);
+      assert.deepEqual(requests, []);
+
+      process.env.KEATS_KEEP_ALIVE_INTERVAL_SECONDS = '2147484';
+      await assert.rejects(startSessionRefresh(), /KEATS_KEEP_ALIVE_INTERVAL_SECONDS/);
+      process.env.KEATS_KEEP_ALIVE_INTERVAL_SECONDS = '300';
+      process.env.KEATS_KEEP_ALIVE_URL = 'https://example.invalid/';
+      await assert.rejects(startSessionRefresh(), /KEATS_KEEP_ALIVE_URL/);
+
+      const page = '/calendar/view.php?view=upcoming';
+      process.env.KEATS_KEEP_ALIVE_URL = page;
+      await startSessionRefresh();
+      assert.deepEqual(requests, [[origin + page, 'MoodleSession=old']]);
+      assert.equal(JSON.parse(await readFile(sessionFile, 'utf8'))[0].value, 'new');
+      await tick();
+      assert.deepEqual(requests[1], [origin + page, 'MoodleSession=new']);
+    `;
+    const env = { ...process.env, KEATS_PROFILE: dir, KEATS_KEEP_ALIVE_URL: '', KEATS_KEEP_ALIVE_INTERVAL_SECONDS: '' };
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('authenticator codes match the six-digit form of the RFC 6238 SHA-1 vectors', () => {
   const setupKey = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
   assert.equal(authenticatorCode(setupKey, 59000), '287082');

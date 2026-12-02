@@ -20,6 +20,13 @@ If GitHub authentication requires a dedicated SSH key, set `core.sshCommand` in 
 
 The health check expects HTTP 404 from the download service at `/`. For the Pi whose download service binds to the Docker bridge, set the health URL before the first rollout. Use the service's bind address and port here, or keep the unit default if it listens on `127.0.0.1:8787`.
 
+Set these variables in `keats-deploy.service` or a systemd override.
+
+| Setting | Purpose | Service default |
+| --- | --- | --- |
+| `KEATS_DEPLOY_STATE` | Directory for the deployment repository and revision state | `~/.local/state/keats-deploy` |
+| `KEATS_SHARE_HEALTH_URL` | URL the deployment service checks after rollout | `http://127.0.0.1:8787/` |
+
 ```sh
 install -d ~/.config/systemd/user/keats-deploy.service.d
 printf '%s\n' '[Service]' 'Environment=KEATS_SHARE_HEALTH_URL=http://172.19.0.1:8787/' > ~/.config/systemd/user/keats-deploy.service.d/health.conf
