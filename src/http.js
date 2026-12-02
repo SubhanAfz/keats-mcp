@@ -3,7 +3,7 @@ import { Cookie, CookieJar } from 'tough-cookie';
 import * as cheerio from 'cheerio';
 import { autoLogin } from './auto-login.js';
 import { loadCredentials } from './credentials.js';
-import { autoLoginEnabled, credentialsFile, origin, sessionFile, keatsUrl } from './config.js';
+import { autoLoginEnabled, credentialsFile, origin, sessionFile, keatsUrl, keepAliveConfig } from './config.js';
 import { isSignInUrl, saveSession, SignedOutError } from './session.js';
 
 let jarPromise;
@@ -216,13 +216,22 @@ async function loadCourses(jar) {
 }
 
 export async function startSessionRefresh() {
+  const config = keepAliveConfig();
+  if (!config) return;
+  const { url, intervalMs } = config;
   try { await access(sessionFile); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
     if (!autoLoginEnabled) return;
     try { await access(credentialsFile); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   }
-  async function refresh() { if (refreshing) return; refreshing = true; try { await readPage('/my/'); } catch { /* Sign-in may be required. */ } finally { refreshing = false; } }
-  if (!timer) { timer = setInterval(() => void refresh(), 15 * 60 * 1000); timer.unref(); }
-  void refresh();
+  async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try { await withSession(jar => loadPage(url, jar)); }
+    catch { /* Sign-in may be required. */ }
+    finally { refreshing = false; }
+  }
+  if (!timer) { timer = setInterval(refresh, intervalMs); timer.unref(); }
+  await refresh();
 }

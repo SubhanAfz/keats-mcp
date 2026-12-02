@@ -15,3 +15,20 @@ export function keatsUrl(value) {
   if (url.origin !== origin || url.username || url.password) throw new Error('Only https://keats.kcl.ac.uk URLs are supported.');
   return url;
 }
+
+export function keepAliveConfig() {
+  const maxSeconds = Math.floor((2 ** 31 - 1) / 1000);
+  const seconds = Number(process.env.KEATS_KEEP_ALIVE_INTERVAL_SECONDS?.trim() || '900');
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > maxSeconds) {
+    throw new Error(`KEATS_KEEP_ALIVE_INTERVAL_SECONDS must be a whole number from 0 to ${maxSeconds}.`);
+  }
+  if (seconds === 0) return null;
+  try {
+    return {
+      url: keatsUrl(process.env.KEATS_KEEP_ALIVE_URL?.trim() || '/my/'),
+      intervalMs: seconds * 1000
+    };
+  } catch {
+    throw new Error('KEATS_KEEP_ALIVE_URL must be a KEATS page path or URL.');
+  }
+}
