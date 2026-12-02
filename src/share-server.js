@@ -24,6 +24,9 @@ const server = http.createServer(async (req, res) => {
   let handle;
   try {
     const record = JSON.parse(await fs.readFile(path.join(shareDir, `${match[1]}.json`), 'utf8'));
+    // Records created before the HTTP flag keep their original expiry.
+    const { httpAllowed = true } = record;
+    if (httpAllowed !== true) { res.writeHead(404).end(); return; }
     if (!Number.isFinite(record.expiresAt) || record.expiresAt <= Date.now() || typeof record.name !== 'string' || path.basename(record.name) !== record.name) throw new Error('Invalid or expired link');
     handle = await fs.open(path.join(downloads, record.name), constants.O_RDONLY | constants.O_NOFOLLOW);
     const stat = await handle.stat();

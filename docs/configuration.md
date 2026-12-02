@@ -120,7 +120,9 @@ The server saves a private `.transcript.txt` file beside the video. If transcrip
 
 ## Temporary download links
 
-Set `KEATS_PUBLIC_URL` on the MCP server to the origin of your HTTPS download service. On the same machine, run `node --env-file=.env src/share-server.js` from the checkout if you use a local `.env` file. If you set the environment directly, run `node src/share-server.js`. Use the same `KEATS_DOWNLOAD_DIR` for both processes.
+Set `KEATS_PUBLIC_URL` on the MCP server to the origin of your HTTPS download service. To disable HTTPS sharing for new downloads, leave the variable unset or blank and restart the MCP server. Downloads still save to disk, and eligible files remain available through MCP resource links. Existing HTTPS links expire on their original five-minute schedule.
+
+To serve HTTPS download links, run `node --env-file=.env src/share-server.js` from the checkout on the same machine if you use a local `.env` file. If you set the environment directly, run `node src/share-server.js`. Use the same `KEATS_DOWNLOAD_DIR` for both processes.
 
 Configure HTTPS and DNS for the service. Route `/download/` through a reverse proxy over a trusted network. Keep download URLs out of proxy access logs. Set the following variables in the download service environment. Restart the affected process after changing its environment.
 
