@@ -9,7 +9,7 @@ import { downloads, keatsUrl } from './config.js';
 import { isVideo, transcribeVideo } from './transcribe.js';
 
 const maxBytes = 1024 * 1024 * 1024;
-export async function downloadFile(value) {
+export async function downloadFile(value, { transcribe = false } = {}) {
   const url = keatsUrl(value);
   const video = url.pathname === '/mod/kalvidres/view.php' ? await resolveKaltura(url.href) : null;
   const response = video?.response || await requestFile(url);
@@ -22,7 +22,7 @@ export async function downloadFile(value) {
           return candidate.pathname.startsWith('/pluginfile.php/') && candidate.pathname.includes('/mod_resource/');
         } catch { return false; }
       }))];
-      if (files.length === 1) return downloadFile(files[0]);
+      if (files.length === 1) return downloadFile(files[0], { transcribe });
       if (files.length > 1) throw new Error('This resource contains multiple files. Use read_page and select a specific file link.');
     }
     throw new Error('This link returned a web page, not a file. It may require sign-in or point to an external video service.');
@@ -47,8 +47,12 @@ export async function downloadFile(value) {
   await persistSession();
   const file = { path: destination, bytes: size, contentType: type };
   if (video || isVideo(type, name)) {
-    try { file.transcript = { path: await transcribeVideo(destination) }; }
-    catch (error) { file.transcript = { error: error.message }; }
+    if (transcribe) {
+      try { file.transcript = { path: await transcribeVideo(destination) }; }
+      catch (error) { file.transcript = { error: error.message }; }
+    } else {
+      file.transcript = { skipped: true };
+    }
   }
   return file;
 }

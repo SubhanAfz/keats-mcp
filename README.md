@@ -42,7 +42,7 @@ If your session expires, run `npm run login` again. Then restart your MCP client
 | `course` | Read a course by its numeric ID. |
 | `deadlines` | List upcoming events and deadlines on the KEATS calendar. |
 | `read_page` | Read the text and links on a KEATS page. |
-| `download_file` | Save a KEATS file or video, or a supported Kaltura recording. |
+| `download_file` | Save a KEATS file or video, or a supported Kaltura recording. Optional transcription requires transcribe to be true. |
 
 Check individual assignments for deadlines that may be missing from the calendar.
 

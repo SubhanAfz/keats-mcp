@@ -30,7 +30,7 @@ test('extracts audio and saves an OpenAI transcript, and reports API errors', as
     };
     const transcript = await transcribeVideo(video);
     assert.equal(await fs.readFile(transcript, 'utf8'), 'Lecture transcript.\n');
-    assert.equal((await fs.stat(transcript)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await fs.stat(transcript)).mode & 0o777, 0o600);
     globalThis.fetch = async () => new Response('', { status: 429 });
     await assert.rejects(transcribeVideo(video), /HTTP 429/);
     delete process.env.OPENAI_API_KEY;

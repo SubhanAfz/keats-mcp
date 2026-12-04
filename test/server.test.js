@@ -19,6 +19,7 @@ test('MCP server exposes tools and rejects external downloads without opening a 
     await client.connect(new StdioClientTransport({ command: process.execPath, args: ['src/index.js'], env: { ...process.env, KEATS_PROFILE: dir } }));
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(tool => tool.name).sort(), ['course', 'deadlines', 'download_file', 'list_courses', 'read_page']);
+    assert.equal(tools.find(tool => tool.name === 'download_file').inputSchema.properties.transcribe.default, false);
     const response = await client.callTool({ name: 'download_file', arguments: { url: 'https://example.com/file' } });
     assert.equal(response.isError, true);
   } finally { await client.close(); await rm(dir, { recursive: true, force: true }); }
@@ -35,7 +36,7 @@ test('session storage persists a cookie securely and refuses missing sessions', 
     const cookie = { name: 'MoodleSession', value: 'test' };
     await saveSession({ cookies: async () => [cookie] }, 'https://keats.kcl.ac.uk', file);
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), [cookie]);
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
     await assert.rejects(saveSession({ cookies: async () => [] }, 'https://keats.kcl.ac.uk', file));
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), [cookie]);
   } finally { await rm(dir, { recursive: true, force: true }); }
