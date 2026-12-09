@@ -6,7 +6,7 @@ Read courses, check calendar deadlines, and download files from King's College L
 
 ## Setup
 
-You need Node.js 20 or later and a desktop that can open Chromium. Clone this repository. Run these commands from the checkout.
+You need Node.js 22 or later and a desktop that can open Chromium. Clone this repository. Run these commands from the checkout.
 
 ```sh
 npm ci

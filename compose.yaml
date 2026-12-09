@@ -2,6 +2,11 @@ services:
   keats:
     build: .
     image: keats-mcp
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     user: "${KEATS_UID:-1000}:${KEATS_GID:-1000}"
     environment:
       KEATS_AUTO_LOGIN: "${KEATS_AUTO_LOGIN:-0}"

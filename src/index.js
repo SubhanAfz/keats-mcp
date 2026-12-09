@@ -1,25 +1,85 @@
 #!/usr/bin/env node
+import './env.js';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { readPage, listCourses, startSessionRefresh } from './http.js';
+import pkg from '../package.json' with { type: 'json' };
+import { keepAliveConfig } from './config.js';
 import { downloadFile } from './download.js';
-import { readSharedResource } from './shares.js';
 import { createDownloadResult } from './download-result.js';
+import { listCourses, readPage, startSessionRefresh } from './http.js';
+import { parsePublicUrl, readSharedResource } from './shares.js';
 
-const server = new McpServer({ name: 'keats-mcp', version: '0.1.0' });
-const result = fn => async args => {
-  try { return { content: [{ type: 'text', text: JSON.stringify(await fn(args), null, 2) }] }; }
-  catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; }
+parsePublicUrl(process.env.KEATS_PUBLIC_URL);
+keepAliveConfig();
+
+const server = new McpServer({ name: pkg.name, version: pkg.version });
+const handleTool = fn => async (args, extra) => {
+  try {
+    return await fn(args, extra);
+  } catch (error) {
+    return { isError: true, content: [{ type: 'text', text: String(error?.message ?? error) }] };
+  }
 };
+const jsonTool = fn =>
+  handleTool(async (args, extra) => ({
+    content: [{ type: 'text', text: JSON.stringify(await fn(args, extra), null, 2) }],
+  }));
 const readOnly = { readOnlyHint: true, openWorldHint: true };
-server.registerTool('list_courses', { description: 'Read the KEATS course overview and its course links.', annotations: readOnly }, result(() => listCourses()));
-server.registerTool('course', { description: 'Read a course page, including its sections, activities, materials and links. Use a course ID from list_courses.', inputSchema: { course_id: z.coerce.number().int().positive() }, annotations: readOnly }, result(({ course_id }) => readPage(`/course/view.php?id=${course_id}`)));
-server.registerTool('deadlines', { description: 'Read upcoming calendar events and assignment deadlines visible on KEATS.', annotations: readOnly }, result(() => readPage('/calendar/view.php?view=upcoming')));
-server.registerTool('read_page', { description: 'Read text and links from a KEATS page, such as an assignment or resource. Only KEATS URLs are supported.', inputSchema: { url: z.string() }, annotations: readOnly }, result(({ url }) => readPage(url)));
-server.registerResource('download', new ResourceTemplate('keats://download/{id}', { list: undefined }), { description: 'A temporary KEATS download. Available for five minutes and limited to 10 MiB.' }, async (uri, { id }) => ({ contents: [{ uri: uri.href, ...await readSharedResource(id) }] }));
-server.registerTool('download_file', { description: 'Download a KEATS file or video. Videos are transcribed with OpenAI when configured. Returns local paths and temporary links; video MCP resources contain only the transcript.', inputSchema: { url: z.string() }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } }, async ({ url }) => { try { return await createDownloadResult(await downloadFile(url)); } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; } });
+
+server.registerTool(
+  'list_courses',
+  { description: 'Read the KEATS course overview and its course links.', annotations: readOnly },
+  jsonTool((_args, extra) => listCourses({ signal: extra?.signal })),
+);
+server.registerTool(
+  'course',
+  {
+    description:
+      'Read a course page, including its sections, activities, materials and links. Use a course ID from list_courses.',
+    inputSchema: { course_id: z.coerce.number().int().positive() },
+    annotations: readOnly,
+  },
+  jsonTool(({ course_id }, extra) => readPage(`/course/view.php?id=${course_id}`, { signal: extra?.signal })),
+);
+server.registerTool(
+  'deadlines',
+  {
+    description: 'Read upcoming calendar events and assignment deadlines visible on KEATS.',
+    annotations: readOnly,
+  },
+  jsonTool((_args, extra) => readPage('/calendar/view.php?view=upcoming', { signal: extra?.signal })),
+);
+server.registerTool(
+  'read_page',
+  {
+    description:
+      'Read text and links from a KEATS page, such as an assignment or resource. Only KEATS URLs are supported.',
+    inputSchema: { url: z.string() },
+    annotations: readOnly,
+  },
+  jsonTool(({ url }, extra) => readPage(url, { signal: extra?.signal })),
+);
+server.registerResource(
+  'download',
+  new ResourceTemplate('keats://download/{id}', { list: undefined }),
+  { description: 'A temporary KEATS download. Available for five minutes and limited to 10 MiB.' },
+  async (uri, { id }) => ({ contents: [{ uri: uri.href, ...(await readSharedResource(id)) }] }),
+);
+server.registerTool(
+  'download_file',
+  {
+    description:
+      'Download a KEATS file or video. Videos are transcribed with OpenAI when configured. Returns local paths and temporary links; video MCP resources contain only the transcript.',
+    inputSchema: { url: z.string() },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  handleTool(async ({ url }, extra) =>
+    createDownloadResult(await downloadFile(url, { signal: extra?.signal })),
+  ),
+);
+
 await server.connect(new StdioServerTransport());
 void startSessionRefresh().catch(error => {
-  console.error(`KEATS keep-alive could not start. ${error.message}`);
+  console.error(`KEATS keep-alive could not start. ${error?.message ?? error}`);
 });

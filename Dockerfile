@@ -12,7 +12,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 
 ENV XDG_CONFIG_HOME=/tmp/keats-chromium-config

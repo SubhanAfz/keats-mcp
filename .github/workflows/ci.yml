@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -19,13 +23,45 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci
+      - run: npm run lint
       - run: npm test
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and verify container image
+        shell: bash
+        run: |
+          docker build -t keats-mcp:ci .
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          response=$(printf '%s\n' "$request" | timeout 30 docker run --rm --network none -i keats-mcp:ci)
+          [[ "$response" == *'"name":"keats-mcp"'* ]]
+          timeout 30 docker run --rm --network none keats-mcp:ci node --input-type=module -e "import { chromium } from 'playwright'; const b = await chromium.launch({ executablePath: process.env.KEATS_CHROMIUM_PATH, headless: true }); await b.close();"
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: npm audit --audit-level=high
 
   publish:
     name: Publish revision for Pi
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, docker]
+    concurrency:
+      group: deploy-pi
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -33,12 +69,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Advance deployment branch
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git_auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth")
+          main=$(git "${git_auth[@]}" ls-remote --exit-code origin refs/heads/main | cut -f1)
           if [[ "$main" != "$GITHUB_SHA" ]]; then
             echo 'A newer main commit supersedes this run.'
             exit 0
           fi
-          git push origin HEAD:refs/heads/deploy/pi
+          git "${git_auth[@]}" push origin HEAD:refs/heads/deploy/pi
