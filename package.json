@@ -1,6 +1,7 @@
 {
   "name": "keats-mcp",
   "version": "0.1.0",
+  "private": true,
   "description": "Read-only MCP server for King's College London's KEATS Moodle",
   "type": "module",
   "bin": {
@@ -9,17 +10,21 @@
   "scripts": {
     "login": "node src/login.js",
     "start": "node src/index.js",
-    "test": "node --test"
+    "test": "node --test \"test/**/*.test.js\"",
+    "lint": "biome check src test",
+    "format": "biome check --write src test"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
     "cheerio": "^1.0.0",
-    "dotenv": "^18.0.10",
     "playwright": "^1.58.2",
     "tough-cookie": "^5.1.2",
     "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10"
   }
 }

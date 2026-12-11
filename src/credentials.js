@@ -1,14 +1,14 @@
 import { createHmac } from 'node:crypto';
-import { constants } from 'node:fs';
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { credentialsFile, profile } from './config.js';
-import { writePrivateJson } from './session.js';
+import { openNoFollow, writePrivateJson } from './session.js';
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const invalidSecret = 'Enter the authenticator setup key in Base32.';
 
 function decodeSecret(secret) {
-  const base32 = secret.toUpperCase().replace(/\s/g, '').replace(/=+$/, '');
+  let base32 = secret.toUpperCase().replace(/\s/g, '');
+  while (base32.endsWith('=')) base32 = base32.slice(0, -1);
   if (!/^[A-Z2-7]+$/.test(base32)) throw new Error(invalidSecret);
 
   const bytes = [];
@@ -36,7 +36,9 @@ export function authenticatorCode(secret, time = Date.now()) {
 }
 
 function validate({ email, password, totpSecret }) {
-  if (typeof email !== 'string' || !/^[^@\s]+@[^@\s]+$/.test(email)) throw new Error('Enter your KEATS sign-in email address.');
+  if (typeof email !== 'string' || !/^[^@\s]+@[^@\s]+$/.test(email)) {
+    throw new Error('Enter your KEATS sign-in email address.');
+  }
   if (typeof password !== 'string' || !password) throw new Error('Enter your KEATS password.');
   if (typeof totpSecret !== 'string') throw new Error(invalidSecret);
   if (totpSecret) decodeSecret(totpSecret);
@@ -52,14 +54,33 @@ export async function saveCredentials(credentials) {
 export async function loadCredentials() {
   let file;
   try {
-    file = await open(credentialsFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    file = await openNoFollow(credentialsFile);
     const stat = await file.stat();
-    if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error();
+    if (!stat.isFile()) {
+      const error = new Error(
+        'Credentials path is not a regular file. Run npm run login -- --save-auto-login to replace them.',
+      );
+      error.direct = true;
+      throw error;
+    }
+    if (process.platform !== 'win32' && stat.mode & 0o077) {
+      const error = new Error(
+        'Credentials file permissions are too open; run chmod 600 or npm run login -- --save-auto-login to replace them.',
+      );
+      error.direct = true;
+      throw error;
+    }
     return validate(JSON.parse(await file.readFile('utf8')));
   } catch (error) {
-    if (error.code === 'ENOENT') return undefined;
-    throw new Error('Could not read the saved auto-login credentials. Run npm run login -- --save-auto-login to replace them.');
-  } finally { await file?.close(); }
+    if (error?.code === 'ENOENT') return;
+    if (error?.direct) throw error;
+    throw new Error(
+      'Could not read the saved auto-login credentials. Run npm run login -- --save-auto-login to replace them.',
+      { cause: error },
+    );
+  } finally {
+    await file?.close();
+  }
 }
 
 export function forgetCredentials() {

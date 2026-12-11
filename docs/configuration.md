@@ -5,7 +5,7 @@ Copy [`.env.example`](../.env.example) to `.env` and edit the settings you need.
 ## Local settings
 
 The MCP server uses standard input and output (stdio). The MCP client starts the server.
-Set variables in the `keats` server entry's `env` field, or add `--env-file=/absolute/path/to/.env` as a Node.js argument before the script path (Node.js 20.6 or later). When running the login command with the same file, use `node --env-file=.env src/login.js` from the checkout.
+Set variables in the `keats` server entry's `env` field, or place them in `.env` in the checkout directory (loaded automatically by `src/index.js`, `src/login.js`, and `src/share-server.js`; existing environment variables take precedence). Use `--env-file=/absolute/path/to/.env` (Node.js 22 or later) if your env file lives outside the checkout.
 
 | Setting | Purpose | Default |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ The server saves a private `.transcript.txt` file beside the video. If transcrip
 
 Set `KEATS_PUBLIC_URL` on the MCP server to the origin of your HTTPS download service. To disable HTTPS sharing for new downloads, leave the variable unset or blank and restart the MCP server. Downloads still save to disk, and eligible files remain available through MCP resource links. Existing HTTPS links expire on their original five-minute schedule.
 
-To serve HTTPS download links, run `node --env-file=.env src/share-server.js` from the checkout on the same machine if you use a local `.env` file. If you set the environment directly, run `node src/share-server.js`. Use the same `KEATS_DOWNLOAD_DIR` for both processes.
+To serve HTTPS download links, run `node src/share-server.js` from the checkout (it loads `.env` in the checkout automatically, or pass `--env-file=/path/to/.env` for another location). Use the same `KEATS_DOWNLOAD_DIR` for both processes.
 
 Configure HTTPS and DNS for the service. Route `/download/` through a reverse proxy over a trusted network. Keep download URLs out of proxy access logs. Set the following variables in the download service environment. Restart the affected process after changing its environment.
 

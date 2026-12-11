@@ -1,10 +1,10 @@
 # Pi deployment
 
-GitHub Actions runs `npm ci` and `npm test` on pull requests and pushes to `main`. When the current `main` revision passes, the workflow advances `deploy/pi`. The Pi checks that branch every two minutes after the previous attempt finishes. It builds the image from that Git revision and restarts the existing `keats-tunnel` and `keats-download` user services. A failed startup restores the previous `keats-mcp` image. The Git checkout and runtime configuration used by the tunnel, saved session, and downloads stay in their existing locations.
+GitHub Actions runs `npm ci`, `npm run lint`, and `npm test` (plus a separate `npm audit` job) on pull requests and pushes to `main`. When the current `main` revision passes, the workflow advances `deploy/pi`. The Pi checks that branch every two minutes after the previous attempt finishes. It builds the image from that Git revision and restarts the existing `keats-tunnel` and `keats-download` user services. A failed startup restores the previous `keats-mcp` image. The Git checkout and runtime configuration used by the tunnel, saved session, and downloads stay in their existing locations.
 
 ## Install on an existing Pi
 
-Connect with `tailscale ssh pi` and run the following from a checkout containing these files. The Pi needs Docker, Git, Bash, curl, and a GitHub SSH key with read access to this repository. The tunnel should use the `keats-mcp` image through Compose with project name `keats-mcp`. The download service uses its existing `KEATS_SHARE_HOST` and `KEATS_SHARE_PORT` and binds `$HOME/Downloads/keats-mcp` into the container.
+Connect with `tailscale ssh pi` and run the following from a checkout containing these files. The Pi needs Docker, Git, Bash, curl, and a GitHub SSH key with read access to this repository. The tunnel should use the `keats-mcp` image through Compose with project name `keats-mcp`. The download service uses its existing `KEATS_SHARE_HOST` and `KEATS_SHARE_PORT` and binds `$HOME/Downloads/keats-mcp` into the container. Keep its download directory and UID/GID aligned with Compose (`KEATS_HOST_DOWNLOAD_DIR`, `KEATS_UID`, `KEATS_GID`) because share records are written `0600` in a `0700` directory.
 
 ```sh
 install -d -m 700 ~/.local/state/keats-deploy
