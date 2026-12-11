@@ -56,6 +56,10 @@ test('MCP server exposes tools and rejects external downloads without opening a 
         'list_courses',
         'read_page',
       ]);
+      assert.equal(
+        tools.find(tool => tool.name === 'download_file').inputSchema.properties.transcribe.default,
+        false,
+      );
       const response = await client.callTool({
         name: 'download_file',
         arguments: { url: 'https://example.com/file' },

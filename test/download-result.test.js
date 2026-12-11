@@ -60,13 +60,16 @@ test('video and transcript have separate HTTPS links, omit oversized resources, 
       // Video without KEATS_PUBLIC_URL should not write a dead share file
       delete process.env.KEATS_PUBLIC_URL;
       const beforeShares = (await readdir(path.join(dir, '.shares'))).length;
-      const localVideo = await createDownloadResult({
-        path: video,
-        bytes: 11,
-        contentType: 'video/mp4',
-        transcript: { error: 'no key' },
-      });
-      assert.equal(JSON.parse(localVideo.content[0].text).download, undefined);
+      for (const transcript of [{ error: 'no key' }, { skipped: true }]) {
+        const localVideo = await createDownloadResult({
+          path: video,
+          bytes: 11,
+          contentType: 'video/mp4',
+          transcript,
+        });
+        assert.equal(localVideo.content.length, 1);
+        assert.equal(JSON.parse(localVideo.content[0].text).download, undefined);
+      }
       assert.equal((await readdir(path.join(dir, '.shares'))).length, beforeShares);
     } finally {
       delete process.env.KEATS_DOWNLOAD_DIR;

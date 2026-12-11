@@ -114,7 +114,7 @@ MCP resource links expire after five minutes and support files up to 10 MiB. For
 
 Install `ffmpeg` on the server's `PATH`. Set `OPENAI_API_KEY` in the MCP server environment or in a private `.env` file in the checkout. Environment variables take precedence over `.env`. Restart the MCP client.
 
-If you set `OPENAI_API_KEY` and `ffmpeg` can extract audio from the video, the server sends the audio to OpenAI's `gpt-transcribe` model. It sends long recordings in segments. Transcription may incur API charges.
+When you call `download_file` with `transcribe: true` and the transcription dependencies are configured, the server sends the audio to OpenAI's `gpt-transcribe` model. It sends long recordings in segments. Transcription may incur API charges.
 
 The server saves a private `.transcript.txt` file beside the video. If transcription fails, the result includes an error and the video stays on disk.
 
