@@ -149,14 +149,14 @@ async function streamToFile(body, destination, { signal } = {}) {
   }
 }
 
-export async function downloadFile(value, { signal } = {}) {
+export async function downloadFile(value, { signal, transcribe = false } = {}) {
   const url = readOnlyKeatsUrl(value);
   const video =
     url.pathname === '/mod/kalvidres/view.php' ? await resolveKaltura(url.href, { signal }) : null;
   const response = video?.response || (await requestFile(url, { signal }));
   if (!response) {
     const fallback = await resolveResourceFallback(url, signal);
-    if (fallback) return downloadFile(fallback, { signal });
+    if (fallback) return downloadFile(fallback, { signal, transcribe });
     throw new Error(
       'This link returned a web page, not a file. It may require sign-in or point to an external video service.',
     );
@@ -188,8 +188,11 @@ export async function downloadFile(value, { signal } = {}) {
   const size = await streamToFile(response.body, destination, { signal });
   await persistSession();
 
+  const videoFile = Boolean(video || isVideo(type, name));
   let transcript;
-  if (video || isVideo(type, name)) {
+  if (videoFile && !transcribe) {
+    transcript = { skipped: true };
+  } else if (videoFile) {
     try {
       transcript = { path: await transcribeVideo(destination, { signal }) };
     } catch (error) {

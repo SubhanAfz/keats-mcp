@@ -70,12 +70,15 @@ server.registerTool(
   'download_file',
   {
     description:
-      'Download a KEATS file or video. Videos are transcribed with OpenAI when configured. Returns local paths and temporary links; video MCP resources contain only the transcript.',
-    inputSchema: { url: z.string() },
+      'Download a KEATS file or video. Set transcribe to true to send video audio to OpenAI for transcription. Returns local paths and temporary links; video MCP resources contain only the transcript.',
+    inputSchema: {
+      url: z.string(),
+      transcribe: z.boolean().default(false).describe('Send video audio to OpenAI for transcription.'),
+    },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
-  handleTool(async ({ url }, extra) =>
-    createDownloadResult(await downloadFile(url, { signal: extra?.signal })),
+  handleTool(async ({ url, transcribe }, extra) =>
+    createDownloadResult(await downloadFile(url, { signal: extra?.signal, transcribe })),
   ),
 );
 

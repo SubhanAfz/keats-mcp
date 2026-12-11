@@ -299,7 +299,10 @@ test('downloadFile sanitizes filenames, prioritizes filename*, uses final URL, a
         if (url.pathname === '/pluginfile.php/huge') {
           return new Response('x', { headers: { 'content-type': 'application/octet-stream', 'content-length': String(2 * 1024 * 1024 * 1024) } });
         }
-        if (url.pathname === '/pluginfile.php/clip.mp4') {
+        if (url.pathname === '/mod/resource/view.php' && url.search === '?id=13') {
+          return htmlRes('<main><a href="/pluginfile.php/1/mod_resource/content/1/clip.mp4">Video</a></main>');
+        }
+        if (url.pathname.endsWith('/clip.mp4')) {
           return new Response('FAKE-MP4', { headers: { 'content-type': 'video/mp4' } });
         }
         if (url.pathname === '/pluginfile.php/broken-stream') {
@@ -328,7 +331,7 @@ test('downloadFile sanitizes filenames, prioritizes filename*, uses final URL, a
       // Redirected resource should derive filename & video detection from response.url
       const redirected = await downloadFile('/mod/resource/view.php?id=12');
       assert.match(path.basename(redirected.path), /redirected-video\\.mp4$/);
-      assert.match(redirected.transcript.error, /OPENAI_API_KEY/);
+      assert.deepEqual(redirected.transcript, { skipped: true });
 
       await assert.rejects(downloadFile('/mod/resource/view.php?id=11'), /multiple files/);
 
@@ -348,9 +351,17 @@ test('downloadFile sanitizes filenames, prioritizes filename*, uses final URL, a
 
       await assert.rejects(downloadFile('/pluginfile.php/huge'), /1 GiB/);
 
-      const vid = await downloadFile('/pluginfile.php/clip.mp4');
-      assert.equal(vid.bytes, 8);
-      assert.match(vid.transcript.error, /OPENAI_API_KEY/);
+      // Videos default to no transcription even when OPENAI_API_KEY is configured
+      process.env.OPENAI_API_KEY = 'test-key';
+      for (const options of [undefined, { transcribe: false }]) {
+        const vid = await downloadFile('/pluginfile.php/clip.mp4', options);
+        assert.equal(vid.bytes, 8);
+        assert.deepEqual(vid.transcript, { skipped: true });
+      }
+      delete process.env.OPENAI_API_KEY;
+      const vidTranscribed = await downloadFile('/mod/resource/view.php?id=13', { transcribe: true });
+      assert.equal(vidTranscribed.bytes, 8);
+      assert.match(vidTranscribed.transcript.error, /OPENAI_API_KEY/);
 
       const beforeFiles = new Set(await readdir(downloads));
       await assert.rejects(downloadFile('/pluginfile.php/broken-stream'), /network reset/);
