@@ -70,8 +70,9 @@ function listing(event, master, start, cancelled) {
     location: field('location'),
     description,
     examFormat:
-      field('x-exam-format') ?? description?.match(/(?:^|\n)\s*(?:exam )?format\s*:\s*([^\n]+)/i)?.[1],
-    status: cancelled ? 'CANCELLED' : field('status') || 'CONFIRMED',
+      field('x-exam-format') ||
+      description?.match(/^[ \t]*(?:exam )?format[ \t]*:[ \t]*(\S.*)$/im)?.[1].trim(),
+    status: cancelled ? 'CANCELLED' : field('status')?.toUpperCase(),
   };
 }
 
@@ -100,16 +101,15 @@ function expand(text, through) {
   let count = 0;
   for (const [uid, group] of groups) {
     const master = group.get(null);
-    const cancelled = value(calendar, 'method') === 'CANCEL' || value(master, 'status') === 'CANCELLED';
+    const cancelled =
+      value(calendar, 'method')?.toUpperCase() === 'CANCEL' ||
+      value(master, 'status')?.toUpperCase() === 'CANCELLED';
     const add = (key, event, start) => {
       const id = createHash('sha256')
         .update(JSON.stringify([uid, key]))
         .digest('hex')
         .slice(0, 24);
-      events.set(id, {
-        id,
-        ...listing(event, master, start, cancelled || value(event, 'status') === 'CANCELLED'),
-      });
+      events.set(id, { id, ...listing(event, master, start, cancelled) });
     };
     if (master) {
       const recurring = master.hasProperty('rrule') || master.hasProperty('rdate');
@@ -175,24 +175,18 @@ export function createTimetable(secret) {
   let current;
   let previous;
   let pending;
-  let retry = false;
+  let expiresAt = 0;
   return async query => {
     if (query.from > query.to) throw Error('from must be on or before to.');
     let freshness = 'cached';
     try {
-      if (
-        pending ||
-        retry ||
-        query.refresh ||
-        !current ||
-        Date.now() - Date.parse(current.fetchedAt) >= 300000
-      ) {
+      if (pending || query.refresh || Date.now() >= expiresAt) {
         pending ??= download(secret)
           .then(text => {
             const events = expand(text, query.to);
             previous = current;
             current = { text, events, through: query.to, fetchedAt: new Date().toISOString() };
-            retry = false;
+            expiresAt = Date.now() + 5 * 60 * 1000;
           })
           .finally(() => {
             pending = undefined;
@@ -201,7 +195,7 @@ export function createTimetable(secret) {
         freshness = 'fresh';
       }
     } catch {
-      retry = true;
+      expiresAt = 0;
       freshness = current ? 'stale' : 'unavailable';
     }
     const failed = freshness === 'stale' || freshness === 'unavailable';

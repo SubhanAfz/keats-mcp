@@ -56,14 +56,14 @@ async function server(t, feeds) {
 
 test('timetable expands London recurrences, exceptions, cancellations and duplicate revisions', async t => {
   const tutorial =
-    'UID:series\nSUMMARY:TEST101 Tutorial\nDTSTART;TZID=Europe/London:20260323T100000\nDTEND;TZID=Europe/London:20260323T110000\nRRULE:FREQ=WEEKLY;COUNT=5\nEXDATE;TZID=Europe/London:20260406T100000\nLOCATION:Hall\\, A';
+    'UID:series\nSUMMARY:TEST101 Tutorial\nSTATUS:CONFIRMED\nDTSTART;TZID=Europe/London:20260323T100000\nDTEND;TZID=Europe/London:20260323T110000\nRRULE:FREQ=WEEKLY;COUNT=5\nEXDATE;TZID=Europe/London:20260406T100000\nLOCATION:Hall\\, A';
   const call = await server(t, [
     calendar(
       `${tutorial}\nSEQUENCE:2`,
       `${tutorial.replace('Hall', 'Old')}\nSEQUENCE:1`,
       'UID:series\nRECURRENCE-ID:20260413T090000Z\nDTSTART:20260414T120000Z\nLOCATION:Room 2',
       'UID:series\nRECURRENCE-ID;TZID=Europe/London:20260420T100000\nSTATUS:CANCELLED',
-      'UID:other\nDTSTART;VALUE=DATE:20260331\nSUMMARY:Other',
+      'UID:other\nDTSTART;VALUE=DATE:20260331\nSUMMARY:Other\nDESCRIPTION:Exam format:  \\nVenue: Hall',
     ),
   ]);
   const result = await call({ ...week, to: '2026-04-30', module: 'test101' });
@@ -80,6 +80,8 @@ test('timetable expands London recurrences, exceptions, cancellations and duplic
   assert.equal(result.changes, null);
   const day = await call({ from: '2026-03-31', to: '2026-03-31' });
   assert.equal(day.freshness, 'cached');
+  assert.equal(day.events[0].examFormat, undefined);
+  assert.equal(day.events[0].status, undefined);
   assert.deepEqual(
     day.events.map(e => [e.start, e.end]),
     [['2026-03-31', '2026-04-01']],
@@ -96,7 +98,7 @@ test('timetable preserves the last good baseline on failure and compares both si
     '<html>login</html>',
     calendar(exam).slice(0, -5),
     calendar(moved),
-    calendar(`${moved}\nSTATUS:CANCELLED`),
+    calendar(`${moved}\nSTATUS:cancelled`),
     calendar(),
     null,
   ]);
