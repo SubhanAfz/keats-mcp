@@ -20,6 +20,7 @@ async function server(t, feeds) {
   const mock = `const feeds = ${JSON.stringify(feeds)};
     globalThis.fetch = async (url, options) => {
       if (String(url) !== 'https://example.invalid/private-test' || options.redirect !== 'error' || options.headers?.cookie) throw Error('unexpected request');
+      if (new Headers(options.headers).get('accept-language') !== 'en-GB') return new Response(null, {status: 500});
       const body = feeds.shift();
       if (!body) throw Error(String(url));
       return new Response(body, {status: typeof body === 'number' ? body : 200});

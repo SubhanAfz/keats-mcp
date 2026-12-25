@@ -158,6 +158,7 @@ async function download(secret) {
   const url = new URL(secret.replace(/^webcal:/i, 'https:'));
   if (url.protocol !== 'https:' || url.username || url.password) throw Error('Invalid subscription');
   const response = await fetch(url, {
+    headers: { 'Accept-Language': 'en-GB' },
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
     cache: 'no-store',
