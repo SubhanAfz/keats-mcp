@@ -41,6 +41,7 @@ If your session expires, run `npm run login` again. Then restart your MCP client
 | `list_courses` | List your courses and their links. |
 | `course` | Read a course by its numeric ID. |
 | `deadlines` | List upcoming events and deadlines on the KEATS calendar. |
+| `timetable` | Look up classes, tutorials and exams by date or module, including changes since the previous refresh. Requires a [private My Timetable subscription](docs/configuration.md#my-timetable). |
 | `read_page` | Read the text and links on a KEATS page. |
 | `download_file` | Save a KEATS file or video, or a supported Kaltura recording. Optional transcription requires `transcribe: true`. |
 

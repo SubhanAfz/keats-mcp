@@ -17,6 +17,7 @@ Set variables in the `keats` server entry's `env` field, or place them in `.env`
 | `KEATS_KEEP_ALIVE_INTERVAL_SECONDS` | Whole seconds between requests, with `0` to disable keep-alive | `900` (15 minutes) |
 | `OPENAI_API_KEY` | Enable [video transcripts](#video-transcripts) | Unset |
 | `KEATS_PUBLIC_URL` | Enable [temporary HTTPS download links](#temporary-download-links) | Unset |
+| `KEATS_TIMETABLE_URL` | Private [My Timetable subscription](#my-timetable) for this user | Unset |
 
 Use the same profile for `npm run login` and the MCP server. Keep the profile private because it contains your session.
 
@@ -36,6 +37,28 @@ When the session expires, the server uses Chromium in the background to sign in 
 
 Run `npm run login -- --forget-auto-login` to remove the saved credentials.
 
+## My Timetable
+
+Use this only on a private, single-user MCP server. Anyone who can call its tools can read the timetable. The server fetches the official Scientia feed directly, so your phone, Apple Calendar and browser can be offline. No KEATS login is needed for this tool.
+
+1. In KCL My Timetable, copy the **personal iCal subscription** link for your timetable. Use the ongoing subscription link, rather than a downloaded calendar file or a sign-in page.
+2. In a private editor on the server, set `KEATS_TIMETABLE_URL` in its secret environment or ignored `.env` file. Use single quotes around the value in `.env` and restrict the file to its owner (mode `0600` on Linux). Keep the link out of chat, tool arguments, command history, logs, rendered Compose output and Git. The server uses HTTPS, upgrades `webcal` to HTTPS and rejects redirects.
+3. Restart the MCP server or recreate its Compose container. Refresh the client's tool list and check a known class against My Timetable. Leaving the variable blank disables the tool. The KEATS `deadlines` tool works independently.
+
+Ask “Where is my tutorial next week?” or “Refresh my timetable and check whether my TEST101 exam moved.” For example, a `timetable` call can use
+
+```json
+{ "from": "2027-01-11", "to": "2027-01-17", "module": "TEST101", "refresh": true }
+```
+
+Both dates are inclusive and select events **starting** on those Europe/London dates. Use the same date twice for one day. The optional module filter matches text in the summary or description, ignoring case. Timed events include the UTC offset. Floating times use London time. All-day end dates are exclusive. Check the supplied location and description for room, venue and exam details. The tool also returns `examFormat` when explicitly labelled. Missing information or an absent exam may reflect what the university publishes.
+
+The first call fetches the feed. Calls reuse it for five minutes unless you set `refresh` to `true`. There is no background polling or notification service. `freshness` is `fresh` after a fetch or `cached` on reuse. `fetchedAt` records when this server read the feed. University updates can take longer to appear.
+
+The server keeps the last two successful snapshots in memory. A restart clears them. The first result has `changes: null`. Later results compare against `comparedTo` and include changes that match either before or after the move. The same event ID follows a move when the provider preserves the UID and, for a recurring exception, the original occurrence. A new UID can look like a removal and an addition. Only `cancelled` or a `CANCELLED` status confirms cancellation. `no_longer_listed` can also mean an event fell outside the published window.
+
+If a refresh fails, the tool reports `stale` with the last successful data or `unavailable` with `events: null`. Both return `changes: null` and retry on the next call. Check the server's access to the subscription if failures persist. Requests time out after 15 seconds and feeds are limited to 5 MiB.
+
 ## Docker
 
 Create the host directories. Then build the image.
@@ -54,6 +77,7 @@ Compose reads settings from the project's `.env` file. Keep this file private. T
 | `KEATS_HOST_DOWNLOAD_DIR` | Absolute path to an existing host download directory. Defaults to `$HOME/Downloads/keats-mcp`. |
 | `KEATS_UID`, `KEATS_GID` | Numeric host user and group IDs, if they differ from `1000`. Use `id -u` and `id -g` to find them. |
 | `KEATS_AUTO_LOGIN` | Defaults to `0`. Set to `1` to enable automatic sign-in. |
+| `KEATS_TIMETABLE_URL` | Optional personal [My Timetable subscription](#my-timetable). |
 | `KEATS_KEEP_ALIVE_URL` | KEATS page to request. Defaults to `/my/`. |
 | `KEATS_KEEP_ALIVE_INTERVAL_SECONDS` | Seconds between keep-alive requests. Defaults to `900`. Set to `0` to disable. |
 | `OPENAI_API_KEY` | Enable [video transcripts](#video-transcripts). |
