@@ -20,11 +20,18 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
     "cheerio": "^1.0.0",
+    "domutils": "file:compat/domutils",
+    "ical.js": "^2.2.1",
+    "luxon": "^3.7.2",
     "playwright": "^1.58.2",
     "tough-cookie": "^5.1.2",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10"
+  },
+  "overrides": {
+    "parse5": "8.1.1",
+    "domutils": "$domutils"
   }
 }

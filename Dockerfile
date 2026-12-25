@@ -12,6 +12,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY compat/domutils/index.js compat/domutils/package.json ./compat/domutils/
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 

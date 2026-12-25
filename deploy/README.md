@@ -4,6 +4,8 @@ GitHub Actions runs `npm ci`, `npm run lint`, and `npm test` (plus a separate `n
 
 ## Install on an existing Pi
 
+For [My Timetable](../docs/configuration.md#my-timetable), the tunnel's runtime Compose file must pass `KEATS_TIMETABLE_URL` to the `keats` service. Image rollouts leave that file unchanged. Apply the corresponding line from [compose.yaml](../compose.yaml) to the runtime copy, set the secret privately in that project's `.env`, then restart `keats-tunnel.service`. Leave the download service and deployment timer free of the secret.
+
 Connect with `tailscale ssh pi` and run the following from a checkout containing these files. The Pi needs Docker, Git, Bash, curl, and a GitHub SSH key with read access to this repository. The tunnel should use the `keats-mcp` image through Compose with project name `keats-mcp`. The download service uses its existing `KEATS_SHARE_HOST` and `KEATS_SHARE_PORT` and binds `$HOME/Downloads/keats-mcp` into the container. Keep its download directory and UID/GID aligned with Compose (`KEATS_HOST_DOWNLOAD_DIR`, `KEATS_UID`, `KEATS_GID`) because share records are written `0600` in a `0700` directory.
 
 ```sh

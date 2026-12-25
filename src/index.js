@@ -27,6 +27,31 @@ const jsonTool = fn =>
   }));
 const readOnly = { readOnlyHint: true, openWorldHint: true };
 
+const timetableUrl = process.env.KEATS_TIMETABLE_URL?.trim();
+if (timetableUrl) {
+  const { createTimetable } = await import('./timetable.js');
+  server.registerTool(
+    'timetable',
+    {
+      description:
+        'Read KCL My Timetable classes, tutorials and exams starting in an inclusive Europe/London date range. Compare with the previous successful refresh. Only explicit cancellations are confirmed. Check freshness before answering.',
+      inputSchema: {
+        from: z.iso.date(),
+        to: z.iso.date(),
+        module: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('Module code or text in the title or description.'),
+        refresh: z.boolean().default(false).describe('Fetch now instead of reusing the five-minute cache.'),
+      },
+      annotations: readOnly,
+    },
+    jsonTool(createTimetable(timetableUrl)),
+  );
+}
+
 server.registerTool(
   'list_courses',
   { description: 'Read the KEATS course overview and its course links.', annotations: readOnly },
