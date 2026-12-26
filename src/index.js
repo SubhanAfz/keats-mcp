@@ -52,10 +52,11 @@ if (timetableUrl) {
   );
 }
 
+// For tools without an input schema, the SDK passes request metadata as the only argument.
 server.registerTool(
   'list_courses',
   { description: 'Read the KEATS course overview and its course links.', annotations: readOnly },
-  jsonTool((_args, extra) => listCourses({ signal: extra?.signal })),
+  jsonTool(({ signal }) => listCourses({ signal })),
 );
 server.registerTool(
   'course',
@@ -73,7 +74,7 @@ server.registerTool(
     description: 'Read upcoming calendar events and assignment deadlines visible on KEATS.',
     annotations: readOnly,
   },
-  jsonTool((_args, extra) => readPage('/calendar/view.php?view=upcoming', { signal: extra?.signal })),
+  jsonTool(({ signal }) => readPage('/calendar/view.php?view=upcoming', { signal })),
 );
 server.registerTool(
   'read_page',
