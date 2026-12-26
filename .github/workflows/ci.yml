@@ -34,10 +34,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Build and verify container image
         shell: bash
         run: |
+          # The PR merge commit's first parent is the base. Dockerfile never copies test/.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- . ':(exclude)test/**'; then
+            echo "No changes outside test/. Skipping the image build."
+            exit 0
+          fi
           docker build -t keats-mcp:ci .
           request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
           response=$(printf '%s\n' "$request" | timeout 30 docker run --rm --network none -i keats-mcp:ci)
