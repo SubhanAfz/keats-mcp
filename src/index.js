@@ -34,7 +34,7 @@ if (timetableUrl) {
     'timetable',
     {
       description:
-        'Read KCL My Timetable classes, tutorials and exams starting in an inclusive Europe/London date range. Compare with the previous successful refresh. Only explicit cancellations are confirmed. Check freshness before answering.',
+        'Read KCL My Timetable classes, tutorials and exams starting in an inclusive Europe/London date range. Compare with the previous successful refresh. If stale or unavailable, report that changes are unknown. Only explicit cancellations count. A missing listing does not confirm cancellation. Leave missing exam details unknown.',
       inputSchema: {
         from: z.iso.date(),
         to: z.iso.date(),

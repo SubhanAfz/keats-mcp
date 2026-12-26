@@ -10,6 +10,7 @@
   "scripts": {
     "login": "node src/login.js",
     "start": "node src/index.js",
+    "eval:timetable": "node --test --test-reporter=spec test/timetable.test.js",
     "test": "node --test \"test/**/*.test.js\"",
     "lint": "biome check src test",
     "format": "biome check --write src test"
