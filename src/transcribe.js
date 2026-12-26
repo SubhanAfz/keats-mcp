@@ -79,14 +79,15 @@ export async function transcribeSegments(dir, files, key, { signal } = {}) {
   const baseSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   let next = 0;
   let failure;
+  let rejected = false;
 
   async function worker() {
-    while (!failure && !baseSignal.aborted && next < files.length) {
+    while (!rejected && !baseSignal.aborted && next < files.length) {
       const index = next++;
       try {
         const file = files[index];
         const audio = await fs.readFile(path.join(dir, file));
-        if (failure || baseSignal.aborted) break;
+        if (rejected || baseSignal.aborted) break;
         const form = new FormData();
         form.append('model', 'gpt-transcribe');
         form.append('file', new Blob([audio], { type: 'audio/mpeg' }), file);
@@ -97,6 +98,8 @@ export async function transcribeSegments(dir, files, key, { signal } = {}) {
           signal: AbortSignal.any([baseSignal, AbortSignal.timeout(segmentRequestTimeoutMs)]),
         });
         if (!response.ok) {
+          // Stop scheduling uploads now. Aborting the fetch would also discard the error body.
+          rejected = true;
           let detail = '';
           try {
             detail = (await response.text()).replace(/\s+/g, ' ').trim().slice(0, 200);
