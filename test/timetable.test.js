@@ -50,7 +50,9 @@ async function server(t, feeds) {
       const result = await client.callTool({ name: 'timetable', arguments: args });
       assert.doesNotMatch(JSON.stringify(result), /private-test/);
       assert.ok(!result.isError, result.content[0].text);
-      return JSON.parse(result.content[0].text);
+      const body = JSON.parse(result.content[0].text);
+      assert.equal(result.content[0].text, JSON.stringify(body));
+      return body;
     },
   };
 }

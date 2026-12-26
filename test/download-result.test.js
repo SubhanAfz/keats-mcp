@@ -22,6 +22,7 @@ test('video and transcript have separate HTTPS links, omit oversized resources, 
         transcript: { path: transcript },
       });
       const body = JSON.parse(result.content[0].text);
+      assert.equal(result.content[0].text, JSON.stringify(body));
       assert.match(body.download.url, /^https:\/\/example\.com\/download\//);
       assert.match(body.transcript.download.url, /^https:\/\/example\.com\/download\//);
       assert.notEqual(body.download.url, body.transcript.download.url);

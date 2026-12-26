@@ -23,7 +23,7 @@ const handleTool = fn => async (args, extra) => {
 };
 const jsonTool = fn =>
   handleTool(async (args, extra) => ({
-    content: [{ type: 'text', text: JSON.stringify(await fn(args, extra), null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify(await fn(args, extra)) }],
   }));
 const readOnly = { readOnlyHint: true, openWorldHint: true };
 

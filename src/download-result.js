@@ -29,7 +29,7 @@ export async function createDownloadResult(file) {
     ...(transcript ? { transcript } : {}),
     ...(download ? { download } : {}),
   };
-  const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+  const content = [{ type: 'text', text: JSON.stringify(payload) }];
   if (resource) {
     content.push({
       type: 'resource_link',
