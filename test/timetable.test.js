@@ -44,21 +44,21 @@ async function server(t, feeds) {
     assert.doesNotMatch(logs, /private-test/);
   });
   await client.connect(transport);
-  const tool = (await client.listTools()).tools.find(item => item.name === 'timetable');
-  assert.equal(tool?.annotations.readOnlyHint, true);
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ['from', 'module', 'refresh', 'to']);
-  return async args => {
-    const result = await client.callTool({ name: 'timetable', arguments: args });
-    assert.doesNotMatch(JSON.stringify(result), /private-test/);
-    assert.ok(!result.isError, result.content[0].text);
-    return JSON.parse(result.content[0].text);
+  return {
+    client,
+    call: async args => {
+      const result = await client.callTool({ name: 'timetable', arguments: args });
+      assert.doesNotMatch(JSON.stringify(result), /private-test/);
+      assert.ok(!result.isError, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    },
   };
 }
 
 test('timetable expands London recurrences, exceptions, cancellations and duplicate revisions', async t => {
   const tutorial =
     'UID:series\nSUMMARY:TEST101 Tutorial\nSTATUS:CONFIRMED\nDTSTART;TZID=Europe/London:20260323T100000\nDTEND;TZID=Europe/London:20260323T110000\nRRULE:FREQ=WEEKLY;COUNT=5\nEXDATE;TZID=Europe/London:20260406T100000\nLOCATION:Hall\\, A';
-  const call = await server(t, [
+  const { client, call } = await server(t, [
     calendar(
       `${tutorial}\nSEQUENCE:2`,
       `${tutorial.replace('Hall', 'Old')}\nSEQUENCE:1`,
@@ -67,6 +67,9 @@ test('timetable expands London recurrences, exceptions, cancellations and duplic
       'UID:other\nDTSTART;VALUE=DATE:20260331\nSUMMARY:Other\nDESCRIPTION:Exam format:  \\nVenue: Hall',
     ),
   ]);
+  const tool = (await client.listTools()).tools.find(item => item.name === 'timetable');
+  assert.equal(tool?.annotations.readOnlyHint, true);
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ['from', 'module', 'refresh', 'to']);
   const result = await call({ ...week, to: '2026-04-30', module: 'test101' });
   assert.deepEqual(
     result.events.map(e => [e.start, e.location, e.status]),
@@ -93,7 +96,7 @@ test('timetable preserves the last good baseline on failure and compares both si
   const exam =
     'UID:test\nDTSTART:20260329T233000Z\nSUMMARY:Exam\nDESCRIPTION:Module TEST\\nExam format: Ope\n n book\\nhttps://example.invalid/private-test\nLOCATION:Hall A';
   const moved = exam.replace('20260329T233000Z', '20260402T090000').replace('Hall A', 'Hall B');
-  const call = await server(t, [
+  const { call } = await server(t, [
     503,
     calendar(exam),
     '<html>login</html>',
@@ -131,7 +134,7 @@ test('timetable preserves the last good baseline on failure and compares both si
 });
 
 test('timetable respects UTC UNTIL, RDATE, autumn DST and a later query window', async t => {
-  const call = await server(t, [
+  const { call } = await server(t, [
     calendar(
       'UID:lab\nDTSTART;TZID=Europe/London:20261012T100000\nRRULE:FREQ=WEEKLY;UNTIL=20261019T090000Z\nRDATE;TZID=Europe/London:20261026T100000\nDURATION:PT45M',
       'UID:days\nDTSTART;VALUE=DATE:20260329\nDURATION:P1D',

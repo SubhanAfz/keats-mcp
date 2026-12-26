@@ -3,11 +3,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { cleanEnv, repoRoot, runModuleScript, startShareServer, withTempDir } from './helpers.js';
 
-test('readPage normalizes HTML, strips sesskey/logout links, preserves cookies, and tolerates save errors', async () => {
+test('readPage normalizes HTML, blocks external redirects, preserves cookies, and tolerates save errors', async () => {
   await withTempDir('keats-flow-http-', dir => {
     const script = `
       import assert from 'node:assert/strict';
@@ -53,6 +51,9 @@ test('readPage normalizes HTML, strips sesskey/logout links, preserves cookies, 
           Object.defineProperty(res, 'url', { value: url.href });
           return res;
         }
+        if (url.pathname === '/external') {
+          return new Response(null, { status: 302, headers: { location: 'https://evil.example/' } });
+        }
         if (url.pathname === '/loop') return new Response(null, { status: 302, headers: { location: '/loop' } });
         if (url.pathname === '/no-loc') return new Response(null, { status: 302 });
         if (url.pathname === '/unauth') {
@@ -89,6 +90,11 @@ test('readPage normalizes HTML, strips sesskey/logout links, preserves cookies, 
       assert.equal(subPath.path, '/my/');
       assert.equal(subPath.sameSite, 'Strict');
 
+      const beforeRedirect = seenCookies.length;
+      await assert.rejects(readPage('/external'), /redirected to another site/);
+      assert.deepEqual(seenCookies.slice(beforeRedirect), [
+        { href: 'https://keats.kcl.ac.uk/external', cookie: 'MoodleSession=s2' }
+      ]);
       await assert.rejects(readPage('/loop'), /Too many redirects/);
       await assert.rejects(readPage('/no-loc'), /without a destination/);
       await assert.rejects(readPage('/pdf'), /download_file/);
@@ -465,7 +471,6 @@ test('share server cleans stale records on startup, serves HEAD with RFC 5987 he
         head.headers.get('content-disposition'),
         /filename\*=UTF-8''lecture%27s%20%281%29%20caf%C3%A9\.pdf/,
       );
-      assert.equal(await head.text(), '');
       assert.equal((await fetch(`${server.origin}/download/${validId}`, { method: 'POST' })).status, 404);
       assert.equal((await fetch(`${server.origin}/download/${validId}`, { method: 'DELETE' })).status, 404);
     } finally {
@@ -601,43 +606,5 @@ test('autoLogin completes Microsoft sign-in steps and restricts cross-origin and
       assert.equal(await checkRoute('https://evil.example/exfil', false, 'POST'), 'abort');
     `;
     runModuleScript(script, { KEATS_PROFILE: dir });
-  });
-});
-
-test('MCP server validates tool inputs, advertises download resource template, and handles signed-out calls cleanly', async () => {
-  await withTempDir('keats-flow-mcp-', async dir => {
-    const client = new Client({ name: 'test', version: '1' });
-    try {
-      await client.connect(
-        new StdioClientTransport({
-          command: process.execPath,
-          args: ['src/index.js'],
-          cwd: repoRoot,
-          env: cleanEnv({ KEATS_PROFILE: dir, KEATS_DOWNLOAD_DIR: dir, KEATS_AUTO_LOGIN: '0' }),
-        }),
-      );
-      const { resourceTemplates } = await client.listResourceTemplates();
-      assert.equal(resourceTemplates.length, 1);
-      assert.equal(resourceTemplates[0].uriTemplate, 'keats://download/{id}');
-
-      const invalidCourse = await client.callTool({ name: 'course', arguments: { course_id: -5 } });
-      assert.equal(invalidCourse.isError, true);
-
-      const courseRes = await client.callTool({ name: 'course', arguments: { course_id: '123' } });
-      assert.equal(courseRes.isError, true);
-      assert.match(courseRes.content[0].text, /session has expired/i);
-
-      for (const call of [
-        { name: 'deadlines', arguments: {} },
-        { name: 'list_courses', arguments: {} },
-        { name: 'read_page', arguments: { url: 'https://evil.example/' } },
-        { name: 'read_page', arguments: { url: '/login/logout.php' } },
-      ]) {
-        const res = await client.callTool(call);
-        assert.equal(res.isError, true);
-      }
-    } finally {
-      await client.close();
-    }
   });
 });

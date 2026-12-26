@@ -36,7 +36,7 @@ test('URL validation restricts requests to KEATS and rejects state-changing link
   }
 });
 
-test('MCP server exposes tools and rejects external downloads without opening a browser', async () => {
+test('MCP server exposes tools and download resources without a session', async t => {
   await withTempDir('keats-mcp-test-', async dir => {
     const client = new Client({ name: 'test', version: '1' });
     try {
@@ -45,7 +45,7 @@ test('MCP server exposes tools and rejects external downloads without opening a 
           command: process.execPath,
           args: ['src/index.js'],
           cwd: repoRoot,
-          env: cleanEnv({ KEATS_PROFILE: dir }),
+          env: cleanEnv({ KEATS_PROFILE: dir, KEATS_DOWNLOAD_DIR: dir, KEATS_AUTO_LOGIN: '0' }),
         }),
       );
       const { tools } = await client.listTools();
@@ -60,11 +60,56 @@ test('MCP server exposes tools and rejects external downloads without opening a 
         tools.find(tool => tool.name === 'download_file').inputSchema.properties.transcribe.default,
         false,
       );
-      const response = await client.callTool({
-        name: 'download_file',
-        arguments: { url: 'https://example.com/file' },
+      const { resourceTemplates } = await client.listResourceTemplates();
+      assert.equal(resourceTemplates.length, 1);
+      assert.equal(resourceTemplates[0].uriTemplate, 'keats://download/{id}');
+
+      await t.test('validates tool inputs and reports expired sessions', async () => {
+        const response = await client.callTool({
+          name: 'download_file',
+          arguments: { url: 'https://example.com/file' },
+        });
+        assert.equal(response.isError, true);
+        assert.match(response.content[0].text, /Only https/);
+        const invalidCourse = await client.callTool({ name: 'course', arguments: { course_id: -5 } });
+        assert.equal(invalidCourse.isError, true);
+        assert.match(invalidCourse.content[0].text, /course_id/);
+
+        const courseRes = await client.callTool({ name: 'course', arguments: { course_id: '123' } });
+        assert.equal(courseRes.isError, true);
+        assert.match(courseRes.content[0].text, /session has expired/i);
+
+        for (const call of [
+          { name: 'deadlines', arguments: {} },
+          { name: 'list_courses', arguments: {} },
+          { name: 'read_page', arguments: { url: 'https://evil.example/' } },
+          { name: 'read_page', arguments: { url: '/login/logout.php' } },
+        ]) {
+          const res = await client.callTool(call);
+          assert.equal(res.isError, true);
+        }
       });
-      assert.equal(response.isError, true);
+
+      await t.test('reads shared bytes and rejects expired resources', async () => {
+        const id = '12345678-1234-4234-8234-123456789abc';
+        const uri = `keats://download/${id}`;
+        await mkdir(join(dir, '.shares'));
+        await writeFile(join(dir, 'lecture.pdf'), 'test pdf');
+        const record = join(dir, '.shares', `${id}.json`);
+        await writeFile(
+          record,
+          JSON.stringify({
+            name: 'lecture.pdf',
+            contentType: 'application/pdf',
+            expiresAt: Date.now() + 60000,
+          }),
+        );
+        const response = await client.readResource({ uri });
+        assert.equal(response.contents[0].mimeType, 'application/pdf');
+        assert.equal(Buffer.from(response.contents[0].blob, 'base64').toString(), 'test pdf');
+        await writeFile(record, JSON.stringify({ name: 'lecture.pdf', expiresAt: Date.now() - 1 }));
+        await assert.rejects(client.readResource({ uri }));
+      });
     } finally {
       await client.close();
     }
@@ -236,31 +281,6 @@ test('a signed-out download and a stale course session key share an automatic si
   });
 });
 
-test('authenticated HTTP requests do not forward cookies to other origins', async () => {
-  await withTempDir('keats-http-test-', async dir => {
-    const profileDir = join(dir, 'profile');
-    await mkdir(profileDir);
-    await writeFile(
-      join(profileDir, 'keats-session.json'),
-      JSON.stringify([
-        {
-          name: 'MoodleSession',
-          value: 'test',
-          domain: 'keats.kcl.ac.uk',
-          path: '/',
-          expires: -1,
-          secure: true,
-        },
-      ]),
-    );
-    const script = `import { readPage } from './src/http.js';
-      let calls = 0;
-      globalThis.fetch = async () => { calls++; return new Response(null, {status: 302, headers: {location: 'https://evil.example/'}}); };
-      try { await readPage('/my/'); process.exit(1); } catch { if (calls !== 1) process.exit(2); }`;
-    runModuleScript(script, { KEATS_PROFILE: profileDir });
-  });
-});
-
 test('Kaltura player extraction and media host restrictions', () => {
   const html =
     'var config = {"provider":{"partnerId":123,"ks":"test-session"}}; if(window.KMS_GLOBAL) {} kalturaPlayer.loadMedia({entryId:"1_video"});';
@@ -276,36 +296,4 @@ test('Kaltura player extraction and media host restrictions', () => {
   }
   assert.equal(selectVideoSource([{ format: 'url', url: 'a', drm: [] }]).url, 'a');
   assert.equal(selectVideoSource([{ format: 'url', url: 'a', drm: [{ scheme: 'widevine' }] }]), undefined);
-});
-
-test('MCP resource reads shared bytes and rejects expired resources', async () => {
-  await withTempDir('keats-resource-test-', async dir => {
-    const id = '12345678-1234-4234-8234-123456789abc';
-    const uri = `keats://download/${id}`;
-    await mkdir(join(dir, '.shares'));
-    await writeFile(join(dir, 'lecture.pdf'), 'test pdf');
-    const record = join(dir, '.shares', `${id}.json`);
-    await writeFile(
-      record,
-      JSON.stringify({ name: 'lecture.pdf', contentType: 'application/pdf', expiresAt: Date.now() + 60000 }),
-    );
-    const client = new Client({ name: 'test', version: '1' });
-    try {
-      await client.connect(
-        new StdioClientTransport({
-          command: process.execPath,
-          args: ['src/index.js'],
-          cwd: repoRoot,
-          env: cleanEnv({ KEATS_PROFILE: dir, KEATS_DOWNLOAD_DIR: dir }),
-        }),
-      );
-      const response = await client.readResource({ uri });
-      assert.equal(response.contents[0].mimeType, 'application/pdf');
-      assert.equal(Buffer.from(response.contents[0].blob, 'base64').toString(), 'test pdf');
-      await writeFile(record, JSON.stringify({ name: 'lecture.pdf', expiresAt: Date.now() - 1 }));
-      await assert.rejects(client.readResource({ uri }));
-    } finally {
-      await client.close();
-    }
-  });
 });
