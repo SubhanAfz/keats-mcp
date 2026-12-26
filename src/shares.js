@@ -8,6 +8,7 @@ export const shareDir = path.join(downloads, '.shares');
 export const resourceLimit = 10 * 1024 * 1024;
 export const tokenPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const shareLifetime = 5 * 60 * 1000;
+let nextCleanupAt = 0;
 
 export function stripUuidPrefix(name) {
   return name.replace(/^[0-9a-f-]{36}-/i, '');
@@ -100,9 +101,14 @@ export async function createShare(
   if (!base && !allowResource) return;
 
   const id = randomUUID();
-  const expiresAt = Date.now() + shareLifetime;
+  const now = Date.now();
+  const expiresAt = now + shareLifetime;
   await fs.mkdir(shareDir, { recursive: true, mode: 0o700 });
-  await cleanupExpiredShares().catch(() => {});
+  // Only throttle housekeeping. openSharedFile checks expiry on every read.
+  if (now >= nextCleanupAt) {
+    nextCleanupAt = now + 60_000;
+    await cleanupExpiredShares().catch(() => {});
+  }
   const record = {
     name: path.basename(resolvedPath),
     contentType: file.contentType,
