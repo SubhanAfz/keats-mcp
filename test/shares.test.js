@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { open, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { startShareServer, withTempDir } from './helpers.js';
 
-test('temporary HTTPS links require a configured origin and serve only the shared file until expiry', async () => {
+test('temporary HTTPS links require a configured origin and serve only the shared file until expiry', async t => {
   await withTempDir('keats-share-test-', async dir => {
     process.env.KEATS_DOWNLOAD_DIR = dir;
     const server = await startShareServer(dir);
@@ -44,6 +44,18 @@ test('temporary HTTPS links require a configured origin and serve only the share
       await writeFile(recordPath, JSON.stringify({ name, expiresAt: record.expiresAt }));
       assert.equal((await fetch(url)).status, 404);
       assert.equal((await fetch(`${server.origin}/download/invalid`)).status, 404);
+
+      await t.test('reads a stable attachment in one pass plus an EOF check', async t => {
+        const data = Buffer.alloc(1024 * 1024, 42);
+        await writeFile(file.path, data);
+        const handle = await open(file.path);
+        const prototype = Object.getPrototypeOf(handle);
+        await handle.close();
+        const read = t.mock.method(prototype, 'read');
+        const result = await readSharedResource(mcpId);
+        assert.equal(read.mock.callCount(), 2);
+        assert.deepEqual(Buffer.from(result.blob, 'base64'), data);
+      });
     } finally {
       await server.stop();
       delete process.env.KEATS_DOWNLOAD_DIR;

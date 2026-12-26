@@ -123,18 +123,27 @@ export async function createShare(
   };
 }
 
-async function readBoundedFile(handle, limit) {
+async function readBoundedFile(handle, size) {
   const chunks = [];
+  // Leave room to detect growth, even when the file starts at the limit.
+  let chunk = Buffer.allocUnsafe(size + 1);
+  let filled = 0;
   let total = 0;
-  const scratch = Buffer.allocUnsafe(64 * 1024);
   while (true) {
-    const { bytesRead } = await handle.read(scratch, 0, scratch.length, total);
-    if (bytesRead === 0) break;
+    const { bytesRead } = await handle.read(chunk, filled, chunk.length - filled, total);
+    if (bytesRead === 0) {
+      const tail = chunk.subarray(0, filled);
+      return chunks.length ? Buffer.concat([...chunks, tail], total) : tail;
+    }
     total += bytesRead;
-    if (total > limit) throw new Error('Resource exceeds the 10 MiB MCP limit or is unavailable.');
-    chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+    if (total > resourceLimit) throw new Error('Resource exceeds the 10 MiB MCP limit or is unavailable.');
+    filled += bytesRead;
+    if (filled === chunk.length) {
+      chunks.push(chunk);
+      chunk = Buffer.allocUnsafe(64 * 1024);
+      filled = 0;
+    }
   }
-  return Buffer.concat(chunks, total);
 }
 
 export async function readSharedResource(id) {
@@ -143,7 +152,7 @@ export async function readSharedResource(id) {
     if (stat.size > resourceLimit) {
       throw new Error('Resource exceeds the 10 MiB MCP limit or is unavailable.');
     }
-    const buffer = await readBoundedFile(handle, resourceLimit);
+    const buffer = await readBoundedFile(handle, stat.size);
     const mimeType = normalizeMimeType(record.contentType);
     return mimeType === 'text/plain'
       ? { mimeType, text: buffer.toString('utf8') }
