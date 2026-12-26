@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { withTempDir } from './helpers.js';
 
-test('video and transcript have separate HTTPS links, omit oversized resources, and skip dead shares', async () => {
+test('video and transcript have separate HTTPS links, omit oversized resources, and skip dead shares', async t => {
   await withTempDir('keats-result-test-', async dir => {
     process.env.KEATS_DOWNLOAD_DIR = dir;
     process.env.KEATS_PUBLIC_URL = 'https://example.com/';
@@ -71,6 +71,24 @@ test('video and transcript have separate HTTPS links, omit oversized resources, 
         assert.equal(JSON.parse(localVideo.content[0].text).download, undefined);
       }
       assert.equal((await readdir(path.join(dir, '.shares'))).length, beforeShares);
+
+      await t.test('batch downloads defer cleanup without extending access to expired links', async t => {
+        const notes = { path: document, bytes: 3, contentType: 'text/plain' };
+        const id = ordinary.content[1].uri.split('/').pop();
+        const expiry = Date.parse(JSON.parse(ordinary.content[0].text).download.expiresAt);
+        let now = expiry - 59_999;
+        t.mock.method(Date, 'now', () => now);
+        await createDownloadResult(notes);
+        assert.ok(await readSharedResource(id));
+        now = expiry;
+        await createDownloadResult(notes);
+        const records = () => readdir(path.join(dir, '.shares'));
+        assert.ok((await records()).includes(`${id}.json`));
+        await assert.rejects(readSharedResource(id), /expired/);
+        now += 1;
+        await createDownloadResult(notes);
+        assert.ok(!(await records()).includes(`${id}.json`));
+      });
     } finally {
       delete process.env.KEATS_DOWNLOAD_DIR;
       delete process.env.KEATS_PUBLIC_URL;
