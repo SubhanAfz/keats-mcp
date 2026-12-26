@@ -2,6 +2,11 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - README.md
+      - docs/**/*.md
+      - assets/keats-mcp.png
+      - assets/keats-mcp.svg
   push:
     branches: [main]
 
@@ -23,10 +28,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npm ci
-      - run: npm run lint
+      - name: Install dependencies and lint
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg) &
+            ffmpeg_pid=$!
+          fi
+          npm ci --prefer-offline --no-audit
+          npm run lint
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            wait "$ffmpeg_pid"
+          fi
       - run: npm test
 
   docker:
