@@ -253,14 +253,17 @@ test('downloadFile sanitizes filenames, prioritizes filename*, uses final URL, a
         { name: 'MoodleSession', value: 's1', domain: 'keats.kcl.ac.uk', path: '/', secure: true, expires: -1 }
       ]));
 
+      const requests = [];
       globalThis.fetch = async (url) => {
+        requests.push(url.pathname + url.search);
         const htmlRes = body => {
           const r = new Response(body, { headers: { 'content-type': 'text/html' } });
           Object.defineProperty(r, 'url', { value: url.href });
           return r;
         };
         if (url.pathname === '/mod/resource/view.php' && url.search === '?id=10') {
-          return htmlRes('<main><a href="/pluginfile.php/1/mod_resource/content/1/file.pdf">PDF</a></main>');
+          return htmlRes('<main>' + ' '.repeat(256 * 1024) +
+            '<a href="../../pluginfile.php/1/mod_resource/content/1/file.pdf">PDF</a></main>');
         }
         if (url.pathname === '/pluginfile.php/1/mod_resource/content/1/file.pdf') {
           return new Response('PDF-BODY', {
@@ -330,6 +333,7 @@ test('downloadFile sanitizes filenames, prioritizes filename*, uses final URL, a
       };
 
       const pdf = await downloadFile('/mod/resource/view.php?id=10');
+      assert.deepEqual(requests, ['/mod/resource/view.php?id=10', '/pluginfile.php/1/mod_resource/content/1/file.pdf']);
       assert.equal(pdf.bytes, 8);
       assert.equal(await readFile(pdf.path, 'utf8'), 'PDF-BODY');
       assert.match(path.basename(pdf.path), /bad_____name \\(1\\)\\.pdf$/);
