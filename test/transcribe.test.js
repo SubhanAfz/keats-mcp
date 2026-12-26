@@ -68,6 +68,34 @@ test('extracts audio and saves an OpenAI transcript, and reports API errors', as
   });
 });
 
+test('a rejected segment stops new uploads before the error body arrives', async t => {
+  const files = ['first.mp3', 'second.mp3', 'reading.mp3', 'queued.mp3'];
+  const reading = Promise.withResolvers();
+  const reads = t.mock.method(fs, 'readFile', async file =>
+    path.basename(file) === 'reading.mp3' ? reading.promise : Buffer.from('audio'),
+  );
+  const uploads = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const name = body.get('file').name;
+    uploads.push(name);
+    if (name !== 'first.mp3') return Response.json({ text: 'ok' });
+    return {
+      ok: false,
+      status: 429,
+      async text() {
+        // A file read and a successful sibling can finish while this body is pending.
+        reading.resolve(Buffer.from('audio'));
+        await new Promise(resolve => setImmediate(resolve));
+        return 'quota exceeded';
+      },
+    };
+  });
+
+  await assert.rejects(transcribeSegments('.', files, 'test-key'), /HTTP 429.*quota exceeded/);
+  assert.deepEqual(uploads, ['first.mp3', 'second.mp3']);
+  assert.equal(reads.mock.callCount(), 3);
+});
+
 test('transcribes segments concurrently, limits requests, preserves order, and aborts siblings on failure', async () => {
   await withTempDir('keats-segments-test-', async dir => {
     const originalFetch = globalThis.fetch;
