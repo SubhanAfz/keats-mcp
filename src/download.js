@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { downloads, keatsUrl, readOnlyKeatsUrl } from './config.js';
-import { persistSession, readPage, requestFile } from './http.js';
+import { persistSession, requestFile } from './http.js';
 import { resolveKaltura } from './kaltura.js';
 import { isVideo, transcribeVideo } from './transcribe.js';
 
@@ -81,12 +81,10 @@ function resolveFilename(response, url, video) {
   }
 }
 
-async function resolveResourceFallback(url, signal) {
-  if (url.pathname !== '/mod/resource/view.php') return null;
-  const page = await readPage(url.href, { signal });
+function resolveResourceFallback(links) {
   const files = [
     ...new Set(
-      page.links
+      links
         .map(link => link.url)
         .filter(link => {
           try {
@@ -153,9 +151,9 @@ export async function downloadFile(value, { signal, transcribe = false } = {}) {
   const url = readOnlyKeatsUrl(value);
   const video =
     url.pathname === '/mod/kalvidres/view.php' ? await resolveKaltura(url.href, { signal }) : null;
-  const response = video?.response || (await requestFile(url, { signal }));
+  const { response, links } = video || (await requestFile(url, { signal }));
   if (!response) {
-    const fallback = await resolveResourceFallback(url, signal);
+    const fallback = resolveResourceFallback(links);
     if (fallback) return downloadFile(fallback, { signal, transcribe });
     throw new Error(
       'This link returned a web page, not a file. It may require sign-in or point to an external video service.',

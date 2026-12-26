@@ -289,12 +289,16 @@ export async function requestFile(value, { signal } = {}) {
     const response = await requestWithJar(target, signal ? { signal } : {}, jar);
     const contentType = response.headers.get('content-type') || '';
     if (response.ok && /^(text\/html|application\/xhtml\+xml)/i.test(contentType)) {
+      if (target.pathname === '/mod/resource/view.php') {
+        const { links } = await readPageResponse(response);
+        return { links };
+      }
       if (isSignedOutHtml(cheerio.load(await readTextWithLimit(response, htmlPrefixBytes)))) {
         throw new SignedOutError();
       }
-      return null;
+      return { links: [] };
     }
-    return response;
+    return { response };
   });
 }
 
@@ -404,8 +408,12 @@ function extractLinks($, root, baseUrl) {
     .slice(0, 500);
 }
 
-async function loadPage(target, jar, { includeSessionKey = false, persist = true, signal } = {}) {
+async function loadPage(target, jar, { signal, ...options } = {}) {
   const response = await requestWithJar(target, signal ? { signal } : {}, jar);
+  return readPageResponse(response, options);
+}
+
+async function readPageResponse(response, { includeSessionKey = false, persist = true } = {}) {
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`KEATS returned HTTP ${response.status}.`);
