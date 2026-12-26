@@ -23,6 +23,20 @@ function local(time, property) {
   return date;
 }
 
+function validateDates(event) {
+  // ICAL.Time silently rolls 30 February into March. Check the original jCal
+  // dates before converting them to times or expanding recurrence rules.
+  for (const [name, , , ...values] of event.toJSON()[1]) {
+    if (!['dtstart', 'dtend', 'recurrence-id', 'rdate', 'exdate', 'rrule'].includes(name)) continue;
+    for (const value of values) {
+      const date = name === 'rrule' ? value.until : value;
+      if (date && !DateTime.fromISO(date.slice(0, 10), { zone: 'utc' }).isValid) {
+        throw Error('Invalid timetable date');
+      }
+    }
+  }
+}
+
 function dateOf(event, name) {
   const property = event.getFirstProperty(name);
   return property && local(property.getFirstValue(), property);
@@ -81,6 +95,7 @@ function expand(text, through) {
   if (calendar.name !== 'vcalendar' || !text.endsWith('END:VCALENDAR')) throw Error('Incomplete calendar');
   const groups = new Map();
   for (const event of calendar.getAllSubcomponents('vevent')) {
+    validateDates(event);
     const uid = value(event, 'uid');
     if (!uid) throw Error('Missing UID');
     if (!groups.has(uid)) groups.set(uid, new Map());
