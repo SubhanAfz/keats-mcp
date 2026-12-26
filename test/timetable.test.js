@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import ICAL from 'ical.js';
+import { createTimetable } from '../src/timetable.js';
 import { cleanEnv, repoRoot } from './helpers.js';
 
 const calendar = (...events) =>
@@ -14,6 +16,28 @@ const calendar = (...events) =>
     .join('\n')
     .replaceAll('\n', '\r\n');
 const week = { from: '2026-03-23', to: '2026-03-31' };
+
+test('timetable reuses later expansions and checks the feed again on refresh', async t => {
+  const series = 'UID:lab\nDTSTART:20260323T100000Z\nRRULE:FREQ=WEEKLY;COUNT=5\nLOCATION:Hall';
+  const feeds = [calendar(series), calendar(series), calendar(series.replace('Hall', 'Lab'))];
+  t.mock.method(globalThis, 'fetch', async () => new Response(feeds.shift()));
+  const parse = t.mock.method(ICAL, 'parse');
+  const call = createTimetable('https://example.invalid/');
+  const april = { from: '2026-04-01', to: '2026-04-30' };
+  await call(week);
+  const later = await call(april);
+  assert.equal(later.events.length, 3);
+  assert.deepEqual(await call(april), later);
+  assert.equal(parse.mock.callCount(), 2);
+  const refreshed = await call({ ...april, refresh: true });
+  assert.equal(refreshed.freshness, 'fresh');
+  assert.deepEqual(refreshed.changes, []);
+  assert.equal(parse.mock.callCount(), 2);
+  const changed = await call({ ...april, refresh: true });
+  assert.equal(changed.changes[0].before.location, 'Hall');
+  assert.equal(changed.changes[0].after.location, 'Lab');
+  assert.equal(feeds.length, 0);
+});
 
 async function server(t, feeds) {
   const client = new Client({ name: 'test', version: '1' });

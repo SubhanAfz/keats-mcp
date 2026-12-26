@@ -128,6 +128,15 @@ function expand(text, through) {
   return events;
 }
 
+function eventsThrough(snapshot, through) {
+  if (through <= snapshot.through) return snapshot.events;
+  // Keep one later range. A wider expansion can change which side of a move is present.
+  if (snapshot.later?.through !== through) {
+    snapshot.later = { through, events: expand(snapshot.text, through) };
+  }
+  return snapshot.later.events;
+}
+
 function select(current, previous, { from, to, module }) {
   const matches = event =>
     event &&
@@ -184,7 +193,10 @@ export function createTimetable(secret) {
       if (pending || query.refresh || Date.now() >= expiresAt) {
         pending ??= download(secret)
           .then(text => {
-            const events = expand(text, query.to);
+            const events =
+              current?.text === text && current.through <= query.to
+                ? eventsThrough(current, query.to)
+                : expand(text, query.to);
             previous = current;
             current = { text, events, through: query.to, fetchedAt: new Date().toISOString() };
             expiresAt = Date.now() + 5 * 60 * 1000;
@@ -200,7 +212,6 @@ export function createTimetable(secret) {
       freshness = current ? 'stale' : 'unavailable';
     }
     const failed = freshness === 'stale' || freshness === 'unavailable';
-    const snapshot = item => item && (item.through >= query.to ? item.events : expand(item.text, query.to));
     try {
       return {
         timeZone: zone,
@@ -211,7 +222,11 @@ export function createTimetable(secret) {
           ? 'Refresh failed. Changes and cancellations cannot be inferred. Check the server subscription and try again.'
           : undefined,
         ...(current
-          ? select(snapshot(current), !failed && snapshot(previous), query)
+          ? select(
+              eventsThrough(current, query.to),
+              !failed && previous && eventsThrough(previous, query.to),
+              query,
+            )
           : { events: null, changes: null }),
       };
     } catch {
