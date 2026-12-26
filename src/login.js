@@ -2,7 +2,6 @@ import './env.js';
 import { mkdir } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { chromium } from 'playwright';
 import { browserOptions, origin, profile, sessionFile } from './config.js';
 import { forgetCredentials, saveCredentials } from './credentials.js';
 import { isSignedOut, saveSession } from './session.js';
@@ -15,6 +14,7 @@ async function hasSignedInPage(context) {
 }
 
 async function manualLogin() {
+  const { chromium } = await import('playwright');
   console.log('Sign in to KEATS in the browser, then press Enter here once your dashboard is visible.');
   await mkdir(profile, { recursive: true, mode: 0o700 });
   const context = await chromium.launchPersistentContext(profile, { ...browserOptions, headless: false });
